@@ -80,13 +80,14 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | --- | --- | --- | --- | --- |
 | `GET /health` | - | no | 100/min | `{ status: "ok" }` |
 | `POST /auth/guest` | - | no | 10/min | `{ userId, tokens: { accessToken, refreshToken } }` - new guest identity, no signup needed |
+| `POST /auth/signup` | `{ email, password }` | no | 10/min | `{ userId, tokens: { accessToken, refreshToken } }` - creates a brand new account directly, no guest step |
 | `POST /auth/refresh` | `{ refreshToken }` | no | 20/min | `{ accessToken, refreshToken }` - rotates both |
 | `POST /auth/link` | `{ email, password }` | `Authorization: Bearer <accessToken>` | 20/min | `{ ok: true, tokens: { accessToken, refreshToken } }` - upgrades the authenticated guest in place, or changes its password if already linked |
 | `POST /auth/login` | `{ email, password }` | no | 10/min | `{ accessToken, refreshToken }` |
 | `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, rankPoints, tier }` |
 
-`password` must be 8-72 characters. Linking an email already in use returns
-`409`; bad credentials return `401`.
+`password` must be 8-72 characters. Signing up or linking with an email
+already in use returns `409`; bad credentials return `401`.
 
 ### Sessions and token revocation
 

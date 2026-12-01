@@ -76,6 +76,52 @@ describe('POST /auth/guest', () => {
   });
 });
 
+describe('POST /auth/signup', () => {
+  it('creates a new account directly from an email and password, no guest step', async () => {
+    const app = await makeApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'signup@example.com', password: 'password123' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = asGuestSession(response);
+    expect(body.userId).toBeTruthy();
+    expect(body.tokens.accessToken).toBeTruthy();
+    expect(body.tokens.refreshToken).toBeTruthy();
+
+    const me = await app.inject({
+      method: 'GET',
+      url: '/me',
+      headers: { authorization: `Bearer ${body.tokens.accessToken}` },
+    });
+    expect(me.json<{ email: string | null }>().email).toBe('signup@example.com');
+  });
+
+  it('rejects a malformed request body', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'POST', url: '/auth/signup', payload: {} });
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects signing up with an email already in use', async () => {
+    const app = await makeApp();
+    await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'taken-signup@example.com', password: 'password123' },
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'taken-signup@example.com', password: 'differentpass' },
+    });
+    expect(response.statusCode).toBe(409);
+  });
+});
+
 describe('POST /auth/refresh', () => {
   it('rotates a valid refresh token', async () => {
     const app = await makeApp();

@@ -1,5 +1,6 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import type { GuestSession } from './guest.js';
 import { issueTokenPair } from './jwt.js';
 import type { JwtSecrets, TokenPair } from './jwt.js';
 import { hashPassword, verifyPassword } from './password.js';
@@ -47,6 +48,33 @@ export async function linkEmailPassword(
     // The findUnique check above can't see a concurrent link racing it to
     // the same email; the DB's unique constraint is the real guard, so
     // translate its violation into the same clean error as the check.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new AuthError('email-already-in-use');
+    }
+    throw err;
+  }
+}
+
+/**
+ * Creates a brand new account directly from an email/password, with no
+ * guest step first - for someone who wants to sign up rather than play as
+ * a guest. Distinct from `linkEmailPassword`, which upgrades an *existing*
+ * (already-authenticated) user instead of creating a new row.
+ */
+export async function signupWithEmailPassword(
+  prisma: PrismaClient,
+  secrets: JwtSecrets,
+  email: string,
+  password: string,
+): Promise<GuestSession> {
+  const normalizedEmail = normalizeEmail(email);
+  const passwordHash = await hashPassword(password);
+
+  try {
+    const user = await prisma.user.create({ data: { email: normalizedEmail, passwordHash } });
+    const tokens = await issueTokenPair(user.id, secrets, user.tokenVersion);
+    return { userId: user.id, tokens };
+  } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       throw new AuthError('email-already-in-use');
     }

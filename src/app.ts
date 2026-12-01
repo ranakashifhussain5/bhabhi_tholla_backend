@@ -7,6 +7,7 @@ import {
   linkEmailPassword,
   loginWithEmailPassword,
   refreshSession,
+  signupWithEmailPassword,
   verifyToken,
 } from './auth/index.js';
 import type { JwtSecrets } from './auth/index.js';
@@ -45,6 +46,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.post('/auth/guest', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async () => {
     return createGuestSession(prisma, jwtSecrets);
   });
+
+  // Same throttle as guest creation - this also mints a brand new account.
+  app.post(
+    '/auth/signup',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const body = emailPasswordSchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        return await signupWithEmailPassword(prisma, jwtSecrets, body.data.email, body.data.password);
+      } catch (err) {
+        if (err instanceof AuthError) return reply.code(409).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
 
   app.post(
     '/auth/refresh',
