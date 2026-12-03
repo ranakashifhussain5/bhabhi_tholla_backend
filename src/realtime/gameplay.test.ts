@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card } from '../engine/testHelpers.js';
 import { IllegalMoveError } from '../engine/index.js';
 import {
+  DEFAULT_BOT_MOVE_DELAY_MS,
   advance,
   applyHumanMove,
   handleDisconnect,
@@ -64,6 +65,9 @@ describe('applyHumanMove', () => {
     const notify = vi.fn();
 
     applyHumanMove(room, timers, 0, card('H', 4), notify);
+    // Seat 1 (bot) is next up - its move is deferred by the default
+    // "thinking" delay rather than resolved in the same synchronous call.
+    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
 
     // Seat 1 (bot) is forced to follow with its only card.
     expect(room.state!.players[1]!.hand).toEqual([]);
@@ -97,7 +101,7 @@ describe('turn timeout', () => {
 });
 
 describe('advance', () => {
-  it('resolves leading bot turns immediately, then starts a timer for the first human seat', () => {
+  it('paces the leading bot turn by the default delay, then starts a timer for the first human seat', () => {
     const room = makeTestRoom({
       hands: [[card('S', 14)], [card('H', 5), card('D', 6)]],
       round: { phase: 'first-round', turnOrder: [0, 1], nextToActIndex: 0, plays: [] },
@@ -108,8 +112,56 @@ describe('advance', () => {
 
     advance(room, timers, notify);
 
+    // Nothing has happened yet - the bot's move is deferred, not applied
+    // synchronously (this is the behavior change from before: a string of
+    // consecutive bot turns must visibly pace, not resolve in one burst).
+    expect(notify).not.toHaveBeenCalled();
+    expect(room.state!.players[0]!.hand).toHaveLength(1);
+
+    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
+
     expect(room.state!.players[0]!.hand).toEqual([]);
     expect(room.state!.round!.plays).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(timers.isRunning('test-room')).toBe(true);
+  });
+
+  it('paces each of several consecutive bot seats separately, not all at once', () => {
+    const room = makeTestRoom({
+      hands: [[card('S', 14)], [card('H', 2)], [card('H', 5), card('D', 6)]],
+      round: { phase: 'first-round', turnOrder: [0, 1, 2], nextToActIndex: 0, plays: [] },
+      playerIds: [null, null, 'carol'],
+    });
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+
+    advance(room, timers, notify);
+    expect(notify).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
+    // Only the first bot (seat 0) has moved so far - the second bot's turn
+    // is its own separate deferred move, not bundled into the same tick.
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(room.state!.players[1]!.hand).toHaveLength(1);
+
+    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(room.state!.players[1]!.hand).toEqual([]);
+    expect(timers.isRunning('test-room')).toBe(true);
+  });
+
+  it('botMoveDelayMs: 0 restores the old perfectly-synchronous resolution', () => {
+    const room = makeTestRoom({
+      hands: [[card('S', 14)], [card('H', 5), card('D', 6)]],
+      round: { phase: 'first-round', turnOrder: [0, 1], nextToActIndex: 0, plays: [] },
+      playerIds: [null, 'bob'],
+    });
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+
+    advance(room, timers, notify, 0);
+
+    expect(room.state!.players[0]!.hand).toEqual([]);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(timers.isRunning('test-room')).toBe(true);
   });

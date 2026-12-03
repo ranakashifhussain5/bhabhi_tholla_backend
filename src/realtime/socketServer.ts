@@ -17,7 +17,7 @@ import type { ChatMessage, ProfanityFilter } from '../chat/index.js';
 import { persistGameResult } from '../db/results.js';
 import type { Card } from '../engine/index.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
-import { advance, applyHumanMove, handleDisconnect, handleQuit, reclaimSeat } from './gameplay.js';
+import { DEFAULT_BOT_MOVE_DELAY_MS, advance, applyHumanMove, handleDisconnect, handleQuit, reclaimSeat } from './gameplay.js';
 import { QuickPlayMatchmaker } from './matchmaking.js';
 import type { SeatEntry } from './matchmaking.js';
 import {
@@ -71,6 +71,8 @@ export interface AttachSocketServerOptions {
   rateLimits?: Readonly<Record<RateLimitCategory, RateLimitConfig>>;
   /** Overrides the default 60s chat:send mute duration - mainly for tests. */
   rateLimitMuteMs?: number;
+  /** Overrides gameplay.ts's default per-bot-move "thinking" delay - mainly for tests, so a bot-filled game doesn't need real wall-clock time to finish. */
+  botMoveDelayMs?: number;
 }
 
 type AppSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>;
@@ -116,6 +118,7 @@ export function attachSocketServer(
   const activeConnections = new Map<string, string>();
   const rateLimiter = new SocketRateLimiter(options.rateLimits ?? DEFAULT_RATE_LIMITS, options.rateLimitMuteMs);
   const { prisma, jwtSecrets } = options;
+  const botMoveDelayMs = options.botMoveDelayMs ?? DEFAULT_BOT_MOVE_DELAY_MS;
   const profanityFilter = options.profanityFilter ?? defaultProfanityFilter;
   const logger = options.logger ?? consoleLogger;
 
@@ -215,7 +218,7 @@ export function attachSocketServer(
       }
     }
 
-    advance(room, timers, notify);
+    advance(room, timers, notify, botMoveDelayMs);
     notify(room);
   }
 
@@ -306,7 +309,7 @@ export function attachSocketServer(
           bindSocketToSeat(room, pendingId, findSocketIdForPlayer(io, room.roomId, pendingId) ?? '');
         }
         ack?.({ ok: true });
-        advance(room, timers, notify);
+        advance(room, timers, notify, botMoveDelayMs);
         notify(room);
       } catch (err) {
         ack?.({ ok: false, error: err instanceof PrivateRoomError ? err.reason : 'unknown' });
@@ -326,7 +329,7 @@ export function attachSocketServer(
         return;
       }
       try {
-        applyHumanMove(room, timers, binding.seat, parsed.card as Card, notify);
+        applyHumanMove(room, timers, binding.seat, parsed.card as Card, notify, botMoveDelayMs);
         ack?.({ ok: true });
       } catch (err) {
         ack?.({ ok: false, error: err instanceof Error ? err.message : 'unknown' });
@@ -335,7 +338,7 @@ export function attachSocketServer(
 
     socket.on('quit', () => {
       const room = currentRoom(socket);
-      if (room) handleQuit(room, timers, socket.id, notify);
+      if (room) handleQuit(room, timers, socket.id, notify, botMoveDelayMs);
     });
 
     socket.on('reclaim', (payload: unknown, ack?: (res: { ok: boolean }) => void) => {
@@ -369,7 +372,7 @@ export function attachSocketServer(
 
       const room = currentRoom(socket);
       if (!room) return;
-      const binding = handleDisconnect(room, timers, socket.id, notify);
+      const binding = handleDisconnect(room, timers, socket.id, notify, botMoveDelayMs);
       if (binding) {
         logger.warn(`Player ${binding.playerId} disconnected from room ${room.roomId} (seat ${binding.seat})`);
       }
