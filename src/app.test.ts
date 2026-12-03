@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { prisma } from './db/client.js';
 import { resetDb } from './db/testHelpers.js';
+import type { PresenceNotifier } from './realtime/presence.js';
 
 interface TokenPair {
   accessToken: string;
@@ -557,5 +558,36 @@ describe('friend request lifecycle', () => {
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
     expect(aliceFriendsAfter.json<FriendsListResponseBody>().friends).toEqual([]);
+  });
+
+  it('a mutual pending request auto-accepts and notifies the original requester with byUserId', async () => {
+    const notified: { userId: string; event: string; payload: unknown }[] = [];
+    const presence: PresenceNotifier = {
+      notifyUser: (userId, event, payload) => notified.push({ userId, event, payload }),
+    };
+    const app = await buildApp({ prisma, jwtSecrets, presence });
+    const alice = await makeGuestWithUsername(app, 'alice');
+    const bob = await makeGuestWithUsername(app, 'bob');
+
+    await app.inject({
+      method: 'POST',
+      url: '/friends/request',
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: { recipientUsername: 'bob' },
+    });
+    notified.length = 0;
+
+    const secondResponse = await app.inject({
+      method: 'POST',
+      url: '/friends/request',
+      headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+      payload: { recipientUsername: 'alice' },
+    });
+    expect(secondResponse.statusCode).toBe(200);
+
+    // alice is the original requester; bob's second call is what completed
+    // the match, so alice gets told byUserId: bob's id - same shape the
+    // explicit /friends/:id/accept path uses, per the README.
+    expect(notified).toEqual([{ userId: alice.userId, event: 'friend:accepted', payload: { byUserId: bob.userId } }]);
   });
 });

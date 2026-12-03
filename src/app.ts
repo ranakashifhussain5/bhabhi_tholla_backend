@@ -194,11 +194,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
       try {
         const outcome = await sendFriendRequest(prisma, userId, recipient.id);
-        presence?.notifyUser(
-          recipient.id,
-          outcome === 'auto-accepted' ? 'friend:accepted' : 'friend:request',
-          { fromUserId: userId },
-        );
+        if (outcome === 'auto-accepted') {
+          // recipient.id already had a pending request out to userId, so this
+          // call completed it from the other side - recipient.id is the
+          // original requester, and byUserId is whoever just caused the
+          // accept, matching the explicit-accept branch below.
+          presence?.notifyUser(recipient.id, 'friend:accepted', { byUserId: userId });
+        } else {
+          presence?.notifyUser(recipient.id, 'friend:request', { fromUserId: userId });
+        }
         return { ok: true };
       } catch (err) {
         if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
