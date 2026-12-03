@@ -591,3 +591,62 @@ describe('friend request lifecycle', () => {
     expect(notified).toEqual([{ userId: alice.userId, event: 'friend:accepted', payload: { byUserId: bob.userId } }]);
   });
 });
+
+describe('POST /me/fcm-token', () => {
+  it('registers a device token for the caller', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/fcm-token',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { token: 'device-token-123' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: guest.userId } });
+    expect(user.fcmToken).toBe('device-token-123');
+  });
+
+  it('overwrites a previously registered token (e.g. on Firebase token refresh)', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    await app.inject({
+      method: 'POST',
+      url: '/me/fcm-token',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { token: 'old-token' },
+    });
+
+    await app.inject({
+      method: 'POST',
+      url: '/me/fcm-token',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { token: 'new-token' },
+    });
+
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: guest.userId } });
+    expect(user.fcmToken).toBe('new-token');
+  });
+
+  it('rejects a malformed body', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/fcm-token',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a request with no access token', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'POST', url: '/me/fcm-token', payload: { token: 'x' } });
+    expect(response.statusCode).toBe(401);
+  });
+});

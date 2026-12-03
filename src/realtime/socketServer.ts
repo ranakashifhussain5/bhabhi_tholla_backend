@@ -18,6 +18,7 @@ import { persistGameResult } from '../db/results.js';
 import type { Card } from '../engine/index.js';
 import { listFriends } from '../friends/index.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { sendPushToUser } from '../notifications/index.js';
 import {
   DEFAULT_BOT_MOVE_DELAY_MS,
   DEFAULT_ROUND_RESOLVE_DELAY_MS,
@@ -134,7 +135,14 @@ export function attachSocketServer(
   options.presence?.attach({
     notifyUser(userId, event, payload) {
       const socketId = activeConnections.get(userId);
-      if (socketId) io.to(socketId).emit(event, payload);
+      if (socketId) {
+        io.to(socketId).emit(event, payload);
+        return;
+      }
+      // Not connected right now - fall back to a push notification if the
+      // user has a registered device token (no-op if they don't, or if
+      // push isn't configured at all - see notifications/push.ts).
+      void sendPushToUser(options.prisma, userId, event, payload);
     },
   });
   const rateLimiter = new SocketRateLimiter(options.rateLimits ?? DEFAULT_RATE_LIMITS, options.rateLimitMuteMs);

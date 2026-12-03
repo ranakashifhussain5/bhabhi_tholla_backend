@@ -1,6 +1,7 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { prisma } from './db/client.js';
+import { initPush } from './notifications/index.js';
 import { attachSocketServer, createPresenceHub } from './realtime/index.js';
 
 const config = loadConfig();
@@ -8,6 +9,19 @@ const jwtSecrets = {
   accessSecret: config.JWT_ACCESS_SECRET,
   refreshSecret: config.JWT_REFRESH_SECRET,
 };
+
+// Optional: unset in an environment with no Firebase credentials configured,
+// in which case push notifications are silently disabled (see notifications/push.ts).
+initPush(
+  config.FIREBASE_PROJECT_ID && config.FIREBASE_CLIENT_EMAIL && config.FIREBASE_PRIVATE_KEY
+    ? {
+        projectId: config.FIREBASE_PROJECT_ID,
+        clientEmail: config.FIREBASE_CLIENT_EMAIL,
+        privateKey: config.FIREBASE_PRIVATE_KEY,
+      }
+    : null,
+);
+
 // Created before either buildApp or attachSocketServer - see presence.ts.
 const presence = createPresenceHub();
 const app = await buildApp({ prisma, jwtSecrets, presence });

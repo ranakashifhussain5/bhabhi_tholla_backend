@@ -41,6 +41,7 @@ const emailPasswordSchema = z.object({
 const refreshBodySchema = z.object({ refreshToken: z.string().min(1) });
 const usernameBodySchema = z.object({ username: z.string().min(1) });
 const friendRequestBodySchema = z.object({ recipientUsername: z.string().min(1) });
+const fcmTokenBodySchema = z.object({ token: z.string().min(1) });
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
@@ -162,6 +163,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
         throw err;
       }
+    },
+  );
+
+  // Registers (or re-registers, on Firebase's own token-refresh) the
+  // device that should receive a push when this user has no live socket.
+  app.post(
+    '/me/fcm-token',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = fcmTokenBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      await prisma.user.update({ where: { id: userId }, data: { fcmToken: body.data.token } });
+      return { ok: true };
     },
   );
 

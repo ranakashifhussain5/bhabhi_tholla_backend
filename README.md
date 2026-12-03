@@ -41,6 +41,7 @@ whether Postgres is Dockerized or native.
 | `DATABASE_URL` | Postgres connection string |
 | `JWT_ACCESS_SECRET` | Signs short-lived (15m) access tokens - 32+ chars, must differ from `JWT_REFRESH_SECRET` |
 | `JWT_REFRESH_SECRET` | Signs long-lived (30d) refresh tokens - 32+ chars, must differ from `JWT_ACCESS_SECRET` |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Optional - from a Firebase service account key. Push notifications (see "Push notifications" below) are disabled, not fatal, if any are unset |
 
 ## npm scripts
 
@@ -86,6 +87,7 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | `POST /auth/login` | `{ email, password }` | no | 10/min | `{ accessToken, refreshToken }` |
 | `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, rankPoints, tier }` |
 | `POST /me/username` | `{ username }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's public handle (409 if taken, 429 if changed within the last 30 days, 400 if invalid or profane) |
+| `POST /me/fcm-token` | `{ token }` | Bearer | 10/min | `{ ok: true }` - registers/replaces the caller's push-notification device token (see "Push notifications" below) |
 | `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, username }[] }` - prefix match, max 20, excludes the caller |
 | `POST /friends/request` | `{ recipientUsername }` | Bearer | 20/min | `{ ok: true }` - 404 unknown username, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
 | `GET /friends/requests` | - | Bearer | 100/min | `{ requests: { friendshipId, fromUserId, fromUsername, createdAt }[] }` - incoming pending requests |
@@ -124,6 +126,19 @@ until it expires, `rate-limit`'s payload adds `durationMs`); every other
 category disconnects the connection outright (ack error
 `"rate-limited-disconnected"`, then `rate-limit` with `action:
 "disconnected"`, then the socket is closed).
+
+### Push notifications
+
+`friend:request`, `friend:accepted`, and `friend:invite` normally reach
+their recipient over their live socket connection (see below). If they
+don't have one connected right now, the server falls back to a push
+notification via Firebase Cloud Messaging, sent to whatever device token
+they last registered with `POST /me/fcm-token`. This is best-effort, not
+guaranteed delivery: if the recipient never registered a token, or the
+server has no `FIREBASE_PROJECT_ID`/`FIREBASE_CLIENT_EMAIL`/
+`FIREBASE_PRIVATE_KEY` configured (push is entirely optional - everything
+else works without it), the event is simply not delivered, same as before
+push existed. There's no queue or retry beyond that one attempt.
 
 ## Socket.IO contract
 
@@ -195,6 +210,7 @@ share one real database and reset it between tests.
 | `src/db/` | Prisma client, rank/tier math, game-result persistence |
 | `src/chat/` | Messages, profanity filter, mute, reports |
 | `src/friends/` | Usernames, friend requests/search, abuse-proofing (see `plans/pending/friends-system.md`) |
+| `src/notifications/` | Firebase Cloud Messaging wrapper - best-effort push to a user with no live socket |
 | `prisma/` | Schema and migrations |
 
 See `plans/archive/backend-build.md` for the phase-by-phase build plan and

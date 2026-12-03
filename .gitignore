@@ -4,6 +4,8 @@ coverage/
 src/generated/
 .env
 .env.local
+*firebase-adminsdk*.json
+serviceAccountKey.json
 *.log
 .DS_Store
 .claude/
