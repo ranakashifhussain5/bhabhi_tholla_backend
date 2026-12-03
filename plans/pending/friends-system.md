@@ -1,6 +1,6 @@
 # Friends system (search, add, invite-to-room)
 
-Status: **core backend done** — schema/migration, REST endpoints, and socket events (presence + invite) are all built. Not done: FCM/push notifications for offline invites (deferred - see decision log), and the entire frontend (Phase 11 of the companion plan).
+Status: **core backend done** — schema/migration, REST endpoints, and socket events (presence + invite) are all built. **In progress**: FCM/push notifications for offline invites (reversed from "deferred" - user is doing the Firebase Console setup; the backend's own FCM code - `fcmToken` field, `POST /me/fcm-token`, send-on-offline logic - is not written yet and is blocked on that setup existing). Not started: the entire frontend (Phase 11/11a of the companion plan).
 Companion to `../../../bhabhi-tholla-app/FRONTEND_PLAN.md` Phase 11, which is
 blocked on this plan.
 
@@ -25,7 +25,7 @@ online friend straight into a private room (instead of sharing a room code).
 | Presence granularity | "online" / "offline" only, never "in a game" / "in lobby" | Showing exact in-game state to friends is a minor privacy leak with no clear benefit; online/offline is enough to decide whether to invite someone. |
 | Room invite delivery | Live-only - delivered only if the friend's socket is connected right now, nothing queued for later | No push-notification system exists (explicitly out of scope project-wide). Queuing would need persistent storage plus a delivery-on-reconnect path for a feature that's a convenience, not core gameplay. If the invite can't be delivered, the UI falls back to "share the room code" (already exists). |
 | Rank impact | None - private rooms already never affect rank | No new guard needed; this reuses the existing `affectsRank: false` behavior of private rooms. |
-| Offline push notifications (FCM) | Deferred, not built now | Discussed separately: FCM would be purely additive (a device-token field plus a notification call at specific points) with zero cost to defer and no rework needed later, versus a real setup cost now (Firebase project, iOS APNs certificates, a new credential to manage) for a feature not yet in active use. Revisit once "invite lost because the friend was offline" becomes an actual complaint, or general gameplay notifications are wanted. |
+| Offline push notifications (FCM) | **Reversed from "deferred" to building now**, as the user does the Firebase Console setup | Originally deferred as premature infra for an unbuilt feature; now that the rest of the friends system is built, the offline-invite/offline-request gap is concrete rather than hypothetical, so the one-time setup cost (Firebase project, iOS APNs certificates, a new credential to manage) is being paid now |
 
 ## Schema changes
 
@@ -85,12 +85,37 @@ a no-op until `attachSocketServer` calls `.attach()` with the real
 implementation (which looks the user's socket up in `activeConnections` and
 emits to it). Neither module imports the other.
 
+## Backend FCM step (blocked on Firebase Console setup, not written yet)
+
+Not code yet - this is the plan for once a Firebase project exists. Lets a
+`friend:request`, `friend:accepted`, or `friend:invite` reach a user whose
+socket isn't connected, which `presence.ts` alone can't do (it only pushes
+to a live `activeConnections` entry).
+
+- `firebase-admin` npm package; the service account JSON key is a secret
+  like `JWT_ACCESS_SECRET` - an env var (base64-encoded or a mounted file
+  path), never committed, never pasted into chat.
+- Schema: `User.fcmToken String?` (one more nullable column + migration,
+  same shape as `username`).
+- `POST /me/fcm-token` - Bearer auth, `{ token }` body, upserts the
+  caller's `fcmToken`. Called by the client on sign-in and on Firebase's
+  own token-refresh event.
+- `presence.ts`'s `notifyUser` gets a fallback: if `activeConnections` has
+  no entry for the target user, look up their `fcmToken` and send an FCM
+  data message instead of doing nothing. Still no queue/retry - if there's
+  no token either (never registered, or push disabled), the event is
+  simply not delivered, same as today.
+- This only ever fires for the three friend events already listed above -
+  no general-purpose notification system (no turn reminders, no marketing
+  pushes) is in scope.
+
 ## Always / Never
 
 - **Always**: reuse the existing mute/report data for the request-blocking
   rule; reuse the existing chat profanity filter for usernames; reuse the
   existing per-connection rate-limit pattern for search and friend requests.
-- **Never**: no push notifications (queued offline invites), no "in-game"
+- **Never**: no notification queue/retry system beyond "send once via
+  socket if connected, else via FCM if a token exists" - no "in-game"
   presence detail, no rank effect from a friend-invited room, no second
   moderation system separate from the existing mute/report tables.
 
@@ -99,10 +124,11 @@ emits to it). Neither module imports the other.
 - Whether `GET /friends` should include each friend's current online/offline
   status directly in its response (currently the client has to track that
   itself from `friend:online`/`friend:offline`).
-- FCM/push notifications for offline invites and requests - deferred, see
-  decision log.
-- Everything on the frontend side (Phase 11 of the companion plan hasn't
-  started).
+- Everything in the "Backend FCM step" above is unwritten until the
+  Firebase Console setup (project, Android/iOS registration, APNs key)
+  exists.
+- Everything on the frontend side (Phase 11/11a of the companion plan
+  hasn't started).
 
 ## Progress
 
@@ -111,5 +137,5 @@ emits to it). Neither module imports the other.
 | Schema + migration | **Done** (`User.username`/`usernameChangedAt`, `Friendship` table - migration `20261203081923_add_friends_system`) |
 | REST endpoints (search/request/accept/reject/unfriend/list) | **Done** (`src/friends/`, wired into `src/app.ts`) |
 | Socket events (invite, online/offline presence, REST↔socket bridge) | **Done** (`src/realtime/presence.ts`, `socketServer.ts`'s `friend:invite` handler and connect/disconnect presence broadcast) |
-| FCM/push notifications for offline delivery | Deferred (see decision log) |
+| FCM/push notifications for offline delivery | Blocked - waiting on Firebase Console setup, then `fcmToken` field + `POST /me/fcm-token` + `presence.ts` fallback (see "Backend FCM step" above) |
 | Tests | **Written** (`src/friends/*.test.ts`, `app.test.ts`, 4 new cases in `socketServer.test.ts`) - **not run**; Vitest is currently broken in this dev environment for unrelated reasons (see git history around commit `a2dd9d1`) |
