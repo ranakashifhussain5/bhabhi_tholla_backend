@@ -1,6 +1,6 @@
 # Friends system (search, add, invite-to-room)
 
-Status: **pending** — designed and discussed, not yet approved for implementation.
+Status: **in progress** — schema/migration done, REST/socket endpoints not started.
 Companion to `../../../bhabhi-tholla-app/FRONTEND_PLAN.md` Phase 11, which is
 blocked on this plan.
 
@@ -90,7 +90,7 @@ a fresh request can be sent again later without a unique-constraint clash).
 
 | Phase | Status |
 | --- | --- |
-| Schema + migration | Not started |
+| Schema + migration | **Done** (`User.username`/`usernameChangedAt`, `Friendship` table - migration `20261203081923_add_friends_system`) |
 | REST endpoints (search/request/accept/reject/unfriend/list) | Not started |
 | Socket events (invite/realtime push) | Not started |
 | Tests | Not started |
