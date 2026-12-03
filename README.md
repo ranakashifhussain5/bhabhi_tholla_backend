@@ -85,6 +85,13 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | `POST /auth/link` | `{ email, password }` | `Authorization: Bearer <accessToken>` | 20/min | `{ ok: true, tokens: { accessToken, refreshToken } }` - upgrades the authenticated guest in place, or changes its password if already linked |
 | `POST /auth/login` | `{ email, password }` | no | 10/min | `{ accessToken, refreshToken }` |
 | `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, rankPoints, tier }` |
+| `POST /me/username` | `{ username }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's public handle (409 if taken, 429 if changed within the last 30 days, 400 if invalid or profane) |
+| `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, username }[] }` - prefix match, max 20, excludes the caller |
+| `POST /friends/request` | `{ recipientUsername }` | Bearer | 20/min | `{ ok: true }` - 404 unknown username, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
+| `GET /friends/requests` | - | Bearer | 100/min | `{ requests: { friendshipId, fromUserId, fromUsername, createdAt }[] }` - incoming pending requests |
+| `POST /friends/:id/accept` \| `POST /friends/:id/reject` | - | Bearer | 20/min | `{ ok: true }` - 404 not found/not the recipient, 409 already resolved |
+| `DELETE /friends/:id` | - | Bearer | 20/min | `{ ok: true }` - unfriends (either side can call it) |
+| `GET /friends` | - | Bearer | 100/min | `{ friends: { friendshipId, userId, username }[] }` |
 
 `password` must be 8-72 characters. Signing up or linking with an email
 already in use returns `409`; bad credentials return `401`.
@@ -107,8 +114,8 @@ second one disconnects the first (see `session:kicked` below).
 
 ### Flood control
 
-`quickplay:join`, `privateroom:join`, `chat:send`, and `chat:report` are
-rate-limited per connection. The first time a connection crosses a
+`quickplay:join`, `privateroom:join`, `chat:send`, `chat:report`, and
+`friend:invite` are rate-limited per connection. The first time a connection crosses a
 category's limit, that action is rejected (ack: `{ ok: false, error:
 "rate-limited" }`) and the server sends `rate-limit` with `{ event, action:
 "warning" }`. Flooding again after the warning escalates: `chat:send` gets a
@@ -145,6 +152,7 @@ responds with at least `{ ok: boolean, error?: string }`.
 | `chat:mute` | `{ mutedPlayerId }` | Persists across reconnects |
 | `chat:unmute` | `{ mutedPlayerId }` | |
 | `chat:report` | `{ reportedPlayerId, message }` | Stored for review |
+| `friend:invite` | `{ friendId }` | Ack: `{ ok, error? }` - invites an accepted friend into the caller's private-room lobby (`not-friends` \| `no-room` \| `friend-offline` on failure); the friend's client receives the server→client `friend:invite` event below |
 
 ### Server → client
 
@@ -156,6 +164,10 @@ responds with at least `{ ok: boolean, error?: string }`.
 | `chat:message` | `{ seat, text, sentAt }` - never sent to a socket that has muted the sender |
 | `session:kicked` | `{ reason: "signed-in-elsewhere" }` - sent to a connection right before the server disconnects it because the same account connected again elsewhere |
 | `rate-limit` | `{ event, action: "warning" \| "muted" \| "disconnected", durationMs? }` - flood control on `event` (see below); `durationMs` is only present for `"muted"` |
+| `friend:invite` | `{ fromUserId, roomId, roomCode }` - a friend invited the recipient into their private-room lobby |
+| `friend:online` \| `friend:offline` | `{ userId }` - pushed to every currently-online accepted friend when a user connects/disconnects |
+| `friend:request` | `{ fromUserId }` - pushed if the recipient is currently connected; otherwise they'll see it on their next `GET /friends/requests` call (no queuing - no push-notification system exists yet) |
+| `friend:accepted` | `{ byUserId }` - pushed to the original requester, whether the recipient explicitly accepted or a mutual pending request got auto-accepted |
 
 ### Quick phrases
 
@@ -182,6 +194,7 @@ share one real database and reset it between tests.
 | `src/auth/` | Guest identity, JWT issuing/verification, email/password linking |
 | `src/db/` | Prisma client, rank/tier math, game-result persistence |
 | `src/chat/` | Messages, profanity filter, mute, reports |
+| `src/friends/` | Usernames, friend requests/search, abuse-proofing (see `plans/pending/friends-system.md`) |
 | `prisma/` | Schema and migrations |
 
 See `plans/archive/backend-build.md` for the phase-by-phase build plan and
