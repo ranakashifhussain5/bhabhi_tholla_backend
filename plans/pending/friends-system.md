@@ -1,6 +1,6 @@
 # Friends system (search, add, invite-to-room)
 
-Status: **in progress** — schema/migration done, REST/socket endpoints not started.
+Status: **in progress** — schema/migration and REST endpoints done, socket events (invite/realtime push) not started.
 Companion to `../../../bhabhi-tholla-app/FRONTEND_PLAN.md` Phase 11, which is
 blocked on this plan.
 
@@ -55,18 +55,22 @@ separate "Friend" table post-acceptance - simpler queries, one row to update
 on accept/reject/unfriend (unfriend = delete the row, not a third status, so
 a fresh request can be sent again later without a unique-constraint clash).
 
-## REST / socket surface (sketch, not final)
+## REST / socket surface
+
+REST endpoints are built (`src/friends/`, wired into `src/app.ts`); socket
+events are not yet built.
 
 | Endpoint/event | Purpose |
 | --- | --- |
-| `POST /me/username` | Set/change username (409 if taken, 429 if cooldown active, 400 if fails profanity filter) |
-| `GET /friends/search?q=` | Prefix search by username, rate-limited, capped result count |
-| `POST /friends/request` | Send a request (`{ recipientUsername }`); rejected if blocked by mute/report, already friends, or cap reached |
-| `POST /friends/:id/accept` / `POST /friends/:id/reject` | Respond to a pending request |
-| `DELETE /friends/:id` | Unfriend |
-| `GET /friends` | List with each friend's current online/offline status |
-| `friend:invite` (socket) | `{ friendId }` → if the friend's socket is connected and they're in a private-room lobby context, pushes an invite they can accept to join; ack fails cleanly if they're offline |
-| `friend:request` / `friend:accepted` / `friend:online` / `friend:offline` (socket, server→client) | Realtime push for the events above, so the UI doesn't need to poll |
+| `POST /me/username` | Set/change username. 400 invalid format/profanity, 409 taken, 429 cooldown active |
+| `GET /friends/search?q=` | Prefix search by username (case-insensitive, max 20 results), excludes the caller. 400 if `q` missing. Rate-limited 30/min |
+| `POST /friends/request` | Send a request (`{ recipientUsername }`). 404 unknown username, 400 self, 403 blocked by mute/report, 409 already friends/already pending/cap reached. If the recipient already has a pending request to the caller, this auto-accepts it instead of creating a duplicate. A prior rejection can be re-requested (resets to pending). Rate-limited 20/min |
+| `GET /friends/requests` | Lists incoming pending requests |
+| `POST /friends/:id/accept` / `POST /friends/:id/reject` | Respond to a pending request. 404 not found/not the recipient, 409 already resolved |
+| `DELETE /friends/:id` | Unfriend (either side can call it). 404 if not part of that friendship |
+| `GET /friends` | List of accepted friends - **online/offline status not added yet**, needs the socket-presence step below |
+| `friend:invite` (socket, not built) | `{ friendId }` → if the friend's socket is connected and they're in a private-room lobby context, pushes an invite they can accept to join; ack fails cleanly if they're offline |
+| `friend:request` / `friend:accepted` / `friend:online` / `friend:offline` (socket, server→client, not built) | Realtime push for the events above, so the UI doesn't need to poll |
 
 ## Always / Never
 
@@ -91,6 +95,6 @@ a fresh request can be sent again later without a unique-constraint clash).
 | Phase | Status |
 | --- | --- |
 | Schema + migration | **Done** (`User.username`/`usernameChangedAt`, `Friendship` table - migration `20261203081923_add_friends_system`) |
-| REST endpoints (search/request/accept/reject/unfriend/list) | Not started |
-| Socket events (invite/realtime push) | Not started |
-| Tests | Not started |
+| REST endpoints (search/request/accept/reject/unfriend/list) | **Done** (`src/friends/`, wired into `src/app.ts`) |
+| Socket events (invite/realtime push, online/offline presence) | Not started |
+| Tests | **Written** (`src/friends/*.test.ts`, `app.test.ts`) - **not run**; Vitest is currently broken in this dev environment for unrelated reasons (see git history around commit `a2dd9d1`) |

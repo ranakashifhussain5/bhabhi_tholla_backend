@@ -13,6 +13,16 @@ import {
 import type { JwtSecrets } from './auth/index.js';
 import { tierForPoints } from './db/rank.js';
 import type { PrismaClient } from './generated/prisma/client.js';
+import {
+  FriendError,
+  listFriends,
+  listIncomingRequests,
+  removeFriend,
+  respondToFriendRequest,
+  searchUsersByUsername,
+  sendFriendRequest,
+  setUsername,
+} from './friends/index.js';
 
 export interface AppDeps {
   prisma: PrismaClient;
@@ -26,6 +36,8 @@ const emailPasswordSchema = z.object({
   password: z.string().min(8).max(72),
 });
 const refreshBodySchema = z.object({ refreshToken: z.string().min(1) });
+const usernameBodySchema = z.object({ username: z.string().min(1) });
+const friendRequestBodySchema = z.object({ recipientUsername: z.string().min(1) });
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
@@ -130,6 +142,128 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     };
   });
 
+  app.post(
+    '/me/username',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = usernameBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        await setUsername(prisma, userId, body.data.username);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.get<{ Querystring: { q?: string } }>(
+    '/friends/search',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const query = request.query.q;
+      if (!query) return reply.code(400).send({ error: 'invalid-request' });
+
+      return { results: await searchUsersByUsername(prisma, query, userId) };
+    },
+  );
+
+  app.post(
+    '/friends/request',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = friendRequestBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      const recipient = await prisma.user.findUnique({ where: { username: body.data.recipientUsername } });
+      if (!recipient) return reply.code(404).send({ error: 'user-not-found' });
+
+      try {
+        await sendFriendRequest(prisma, userId, recipient.id);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.get('/friends/requests', async (request, reply) => {
+    const userId = await requireUserId(request, jwtSecrets);
+    if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+    return { requests: await listIncomingRequests(prisma, userId) };
+  });
+
+  app.post<{ Params: { id: string } }>(
+    '/friends/:id/accept',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      try {
+        await respondToFriendRequest(prisma, userId, request.params.id, true);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/friends/:id/reject',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      try {
+        await respondToFriendRequest(prisma, userId, request.params.id, false);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    '/friends/:id',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      try {
+        await removeFriend(prisma, userId, request.params.id);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.get('/friends', async (request, reply) => {
+    const userId = await requireUserId(request, jwtSecrets);
+    if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+    return { friends: await listFriends(prisma, userId) };
+  });
+
   return app;
 }
 
@@ -141,5 +275,26 @@ async function requireUserId(request: FastifyRequest, jwtSecrets: JwtSecrets): P
     return await verifyToken(header.slice('Bearer '.length), jwtSecrets.accessSecret, 'access');
   } catch {
     return null;
+  }
+}
+
+function friendErrorStatusCode(reason: string): number {
+  switch (reason) {
+    case 'user-not-found':
+      return 401;
+    case 'username-change-cooldown':
+      return 429;
+    case 'request-blocked':
+      return 403;
+    case 'request-not-found':
+      return 404;
+    case 'username-already-taken':
+    case 'already-friends':
+    case 'friend-limit-reached':
+    case 'request-already-exists':
+    case 'request-not-pending':
+      return 409;
+    default:
+      return 400;
   }
 }
