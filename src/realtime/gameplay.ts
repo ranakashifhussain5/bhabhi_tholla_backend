@@ -16,7 +16,7 @@ export type RoomListener = (room: Room) => void;
  * `socketServer.test.ts`'s default test harness) restores the old
  * perfectly-synchronous behavior.
  */
-export const DEFAULT_BOT_MOVE_DELAY_MS = 900;
+export const DEFAULT_BOT_MOVE_DELAY_MS = 1800;
 
 function requireState(room: Room) {
   if (room.state === null || room.knowledge === null) {
