@@ -1,6 +1,6 @@
 # Friends system (search, add, invite-to-room)
 
-Status: **in progress** — schema/migration and REST endpoints done, socket events (invite/realtime push) not started.
+Status: **core backend done** — schema/migration, REST endpoints, and socket events (presence + invite) are all built. Not done: FCM/push notifications for offline invites (deferred - see decision log), and the entire frontend (Phase 11 of the companion plan).
 Companion to `../../../bhabhi-tholla-app/FRONTEND_PLAN.md` Phase 11, which is
 blocked on this plan.
 
@@ -25,6 +25,7 @@ online friend straight into a private room (instead of sharing a room code).
 | Presence granularity | "online" / "offline" only, never "in a game" / "in lobby" | Showing exact in-game state to friends is a minor privacy leak with no clear benefit; online/offline is enough to decide whether to invite someone. |
 | Room invite delivery | Live-only - delivered only if the friend's socket is connected right now, nothing queued for later | No push-notification system exists (explicitly out of scope project-wide). Queuing would need persistent storage plus a delivery-on-reconnect path for a feature that's a convenience, not core gameplay. If the invite can't be delivered, the UI falls back to "share the room code" (already exists). |
 | Rank impact | None - private rooms already never affect rank | No new guard needed; this reuses the existing `affectsRank: false` behavior of private rooms. |
+| Offline push notifications (FCM) | Deferred, not built now | Discussed separately: FCM would be purely additive (a device-token field plus a notification call at specific points) with zero cost to defer and no rework needed later, versus a real setup cost now (Firebase project, iOS APNs certificates, a new credential to manage) for a feature not yet in active use. Revisit once "invite lost because the friend was offline" becomes an actual complaint, or general gameplay notifications are wanted. |
 
 ## Schema changes
 
@@ -57,20 +58,32 @@ a fresh request can be sent again later without a unique-constraint clash).
 
 ## REST / socket surface
 
-REST endpoints are built (`src/friends/`, wired into `src/app.ts`); socket
-events are not yet built.
+Both REST endpoints and socket events are built - `src/friends/` (business
+logic), wired into `src/app.ts` (REST) and `src/realtime/socketServer.ts`
+(sockets), connected by `src/realtime/presence.ts` (see below).
 
 | Endpoint/event | Purpose |
 | --- | --- |
 | `POST /me/username` | Set/change username. 400 invalid format/profanity, 409 taken, 429 cooldown active |
 | `GET /friends/search?q=` | Prefix search by username (case-insensitive, max 20 results), excludes the caller. 400 if `q` missing. Rate-limited 30/min |
-| `POST /friends/request` | Send a request (`{ recipientUsername }`). 404 unknown username, 400 self, 403 blocked by mute/report, 409 already friends/already pending/cap reached. If the recipient already has a pending request to the caller, this auto-accepts it instead of creating a duplicate. A prior rejection can be re-requested (resets to pending). Rate-limited 20/min |
+| `POST /friends/request` | Send a request (`{ recipientUsername }`). 404 unknown username, 400 self, 403 blocked by mute/report, 409 already friends/already pending/cap reached. If the recipient already has a pending request to the caller, this auto-accepts it instead of creating a duplicate (pushes `friend:accepted`, not `friend:request` - see below). A prior rejection can be re-requested (resets to pending). Rate-limited 20/min |
 | `GET /friends/requests` | Lists incoming pending requests |
-| `POST /friends/:id/accept` / `POST /friends/:id/reject` | Respond to a pending request. 404 not found/not the recipient, 409 already resolved |
+| `POST /friends/:id/accept` / `POST /friends/:id/reject` | Respond to a pending request. 404 not found/not the recipient, 409 already resolved. Only accept pushes a realtime event (`friend:accepted`) - a rejection has no realtime event by design (see decision log on push notifications: nothing to announce to the rejected side beyond what their own retry would reveal) |
 | `DELETE /friends/:id` | Unfriend (either side can call it). 404 if not part of that friendship |
-| `GET /friends` | List of accepted friends - **online/offline status not added yet**, needs the socket-presence step below |
-| `friend:invite` (socket, not built) | `{ friendId }` → if the friend's socket is connected and they're in a private-room lobby context, pushes an invite they can accept to join; ack fails cleanly if they're offline |
-| `friend:request` / `friend:accepted` / `friend:online` / `friend:offline` (socket, server→client, not built) | Realtime push for the events above, so the UI doesn't need to poll |
+| `GET /friends` | List of accepted friends. **Does not yet include each friend's online/offline status as a field** - the client is expected to track that itself from the `friend:online`/`friend:offline` events below, seeded by whichever friends happen to be online when the list is fetched (a snapshot-in-the-list enhancement is a small follow-up, not yet done) |
+| `friend:invite` (socket, client→server) | `{ friendId }`. Requires: `friendId` is an accepted friend, and the caller is still in a private room's lobby (not yet started) - ack `not-friends` / `no-room` / `friend-offline` otherwise. On success, pushes `friend:invite` to the friend's live socket with `{ fromUserId, roomId, roomCode }`. Rate-limited 5 per 10s (same bucket as `privateroom:join`/`quickplay:join`) |
+| `friend:online` / `friend:offline` (socket, server→client) | `{ userId }`, pushed to every currently-online accepted friend when a user connects/disconnects |
+| `friend:request` / `friend:accepted` (socket, server→client) | `{ fromUserId }` / `{ byUserId }`, pushed only if the recipient is currently connected - if not, they'll see it next time they call `GET /friends/requests` or `GET /friends` (no queuing, consistent with the no-push-notifications decision) |
+
+### Wiring: REST ↔ sockets (`src/realtime/presence.ts`)
+
+`server.ts` calls `buildApp()` (REST) before `attachSocketServer()` (sockets)
+exists, so a REST route can't directly reach the socket server's live
+connection map. `createPresenceHub()` returns a small object created first
+and handed to both: it forwards `notifyUser(userId, event, payload)` calls to
+a no-op until `attachSocketServer` calls `.attach()` with the real
+implementation (which looks the user's socket up in `activeConnections` and
+emits to it). Neither module imports the other.
 
 ## Always / Never
 
@@ -83,12 +96,13 @@ events are not yet built.
 
 ## Not yet specified
 
-- Exact rate-limit numbers (requests/min for search and friend-request
-  sending) - pick values consistent with the existing Day-5 categories when
-  this is actually built.
-- Whether `username` is mandatory at signup or optional/settable later
-  (leaning optional - guests shouldn't be forced to pick one just to play).
-- Exact friend cap number.
+- Whether `GET /friends` should include each friend's current online/offline
+  status directly in its response (currently the client has to track that
+  itself from `friend:online`/`friend:offline`).
+- FCM/push notifications for offline invites and requests - deferred, see
+  decision log.
+- Everything on the frontend side (Phase 11 of the companion plan hasn't
+  started).
 
 ## Progress
 
@@ -96,5 +110,6 @@ events are not yet built.
 | --- | --- |
 | Schema + migration | **Done** (`User.username`/`usernameChangedAt`, `Friendship` table - migration `20261203081923_add_friends_system`) |
 | REST endpoints (search/request/accept/reject/unfriend/list) | **Done** (`src/friends/`, wired into `src/app.ts`) |
-| Socket events (invite/realtime push, online/offline presence) | Not started |
-| Tests | **Written** (`src/friends/*.test.ts`, `app.test.ts`) - **not run**; Vitest is currently broken in this dev environment for unrelated reasons (see git history around commit `a2dd9d1`) |
+| Socket events (invite, online/offline presence, REST↔socket bridge) | **Done** (`src/realtime/presence.ts`, `socketServer.ts`'s `friend:invite` handler and connect/disconnect presence broadcast) |
+| FCM/push notifications for offline delivery | Deferred (see decision log) |
+| Tests | **Written** (`src/friends/*.test.ts`, `app.test.ts`, 4 new cases in `socketServer.test.ts`) - **not run**; Vitest is currently broken in this dev environment for unrelated reasons (see git history around commit `a2dd9d1`) |

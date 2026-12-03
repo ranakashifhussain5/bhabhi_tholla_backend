@@ -16,6 +16,7 @@ import {
 import type { ChatMessage, ProfanityFilter } from '../chat/index.js';
 import { persistGameResult } from '../db/results.js';
 import type { Card } from '../engine/index.js';
+import { listFriends } from '../friends/index.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import {
   DEFAULT_BOT_MOVE_DELAY_MS,
@@ -28,6 +29,7 @@ import {
 } from './gameplay.js';
 import { QuickPlayMatchmaker } from './matchmaking.js';
 import type { SeatEntry } from './matchmaking.js';
+import type { PresenceHub } from './presence.js';
 import {
   buildJoinLink,
   createPrivateRoom,
@@ -83,6 +85,8 @@ export interface AttachSocketServerOptions {
   botMoveDelayMs?: number;
   /** Overrides gameplay.ts's default "how long a just-resolved round stays visible" delay - mainly for tests. */
   roundResolveDelayMs?: number;
+  /** Wires this socket server's live connections into a shared presence hub, so REST friend routes can push realtime events - see presence.ts. */
+  presence?: PresenceHub;
 }
 
 type AppSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>;
@@ -101,6 +105,7 @@ const playCardSchema = z.object({ card: cardSchema });
 const chatSendSchema = z.object({ text: z.string() });
 const mutePayloadSchema = z.object({ mutedPlayerId: z.string().min(1) });
 const reportPayloadSchema = z.object({ reportedPlayerId: z.string().min(1), message: z.string() });
+const friendInvitePayloadSchema = z.object({ friendId: z.string().min(1) });
 
 function parsePayload<T>(schema: z.ZodType<T>, payload: unknown): T | null {
   const result = schema.safeParse(payload);
@@ -124,8 +129,14 @@ export function attachSocketServer(
   const timers = new TurnTimerManager(
     options.turnTimeoutMs === undefined ? {} : { timeoutMs: options.turnTimeoutMs },
   );
-  /** One active connection per account at a time - a new one kicks the previous socket off (section: single-session enforcement). */
+  /** One active connection per account at a time - a new one kicks the previous socket off (section: single-session enforcement). Doubles as the friends-system presence map (who's online, and where to push a realtime event). */
   const activeConnections = new Map<string, string>();
+  options.presence?.attach({
+    notifyUser(userId, event, payload) {
+      const socketId = activeConnections.get(userId);
+      if (socketId) io.to(socketId).emit(event, payload);
+    },
+  });
   const rateLimiter = new SocketRateLimiter(options.rateLimits ?? DEFAULT_RATE_LIMITS, options.rateLimitMuteMs);
   const { prisma, jwtSecrets } = options;
   const botMoveDelayMs = options.botMoveDelayMs ?? DEFAULT_BOT_MOVE_DELAY_MS;
@@ -251,6 +262,15 @@ export function attachSocketServer(
     return repository.get(roomId) ?? null;
   }
 
+  /** Tells every currently-online accepted friend of `playerId` that they just came online/offline. */
+  async function broadcastPresence(playerId: string, event: 'friend:online' | 'friend:offline'): Promise<void> {
+    const friends = await listFriends(prisma, playerId);
+    for (const friend of friends) {
+      const friendSocketId = activeConnections.get(friend.userId);
+      if (friendSocketId) io.to(friendSocketId).emit(event, { userId: playerId });
+    }
+  }
+
   io.on('connection', (socket: AppSocket) => {
     const playerId = socket.data.playerId;
     const previousSocketId = activeConnections.get(playerId);
@@ -260,6 +280,7 @@ export function attachSocketServer(
       previousSocket?.disconnect(true);
     }
     activeConnections.set(playerId, socket.id);
+    void broadcastPresence(playerId, 'friend:online');
 
     socket.on('quickplay:join', () => {
       if (!enforceRateLimit(socket, 'quickplay:join')) return;
@@ -378,6 +399,7 @@ export function attachSocketServer(
       // clobber the newer connection that just replaced it.
       if (activeConnections.get(playerId) === socket.id) {
         activeConnections.delete(playerId);
+        void broadcastPresence(playerId, 'friend:offline');
       }
       rateLimiter.clear(socket.id);
 
@@ -469,6 +491,44 @@ export function attachSocketServer(
         } catch (err) {
           ack?.({ ok: false, error: err instanceof ChatError ? err.reason : 'unknown' });
         }
+      })();
+    });
+
+    socket.on('friend:invite', (payload: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      if (!enforceRateLimit(socket, 'friend:invite', ack)) return;
+      const parsed = parsePayload(friendInvitePayloadSchema, payload);
+      if (!parsed) {
+        ack?.({ ok: false, error: 'invalid-payload' });
+        return;
+      }
+      void (async () => {
+        const friends = await listFriends(prisma, socket.data.playerId);
+        if (!friends.some((f) => f.userId === parsed.friendId)) {
+          ack?.({ ok: false, error: 'not-friends' });
+          return;
+        }
+
+        // Only a room still in its lobby (not yet started) can be invited into.
+        const room = repository
+          .list()
+          .find((r) => r.mode === 'private' && r.state === null && r.pendingPlayerIds.includes(socket.data.playerId));
+        if (!room) {
+          ack?.({ ok: false, error: 'no-room' });
+          return;
+        }
+
+        const friendSocketId = activeConnections.get(parsed.friendId);
+        if (!friendSocketId) {
+          ack?.({ ok: false, error: 'friend-offline' });
+          return;
+        }
+
+        io.to(friendSocketId).emit('friend:invite', {
+          fromUserId: socket.data.playerId,
+          roomId: room.roomId,
+          roomCode: room.roomCode,
+        });
+        ack?.({ ok: true });
       })();
     });
   });

@@ -20,6 +20,8 @@ export {
   PrivateRoomError,
   startPrivateRoom,
 } from './privateRoom.js';
+export { createPresenceHub } from './presence.js';
+export type { PresenceHub, PresenceNotifier } from './presence.js';
 export { buildPlayerView } from './projection.js';
 export type { PlayerView, RoundView, SeatView } from './projection.js';
 export { attachSocketServer } from './socketServer.js';

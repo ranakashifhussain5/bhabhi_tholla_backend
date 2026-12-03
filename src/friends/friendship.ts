@@ -27,12 +27,20 @@ async function isBlocked(prisma: PrismaClient, requesterId: string, recipientId:
   return muted !== null || reported !== null;
 }
 
+export type SendFriendRequestOutcome = 'request-sent' | 'auto-accepted';
+
 /**
  * Sends a friend request. If the recipient already sent the caller a pending
  * request, this auto-accepts that one instead of creating a redundant
- * reverse row - both sides already wanted to be friends.
+ * reverse row - both sides already wanted to be friends. The return value
+ * tells the caller which happened, so it can push the right realtime event
+ * (`friend:request` vs `friend:accepted`).
  */
-export async function sendFriendRequest(prisma: PrismaClient, requesterId: string, recipientId: string): Promise<void> {
+export async function sendFriendRequest(
+  prisma: PrismaClient,
+  requesterId: string,
+  recipientId: string,
+): Promise<SendFriendRequestOutcome> {
   if (requesterId === recipientId) throw new FriendError('cannot-friend-self');
   if (await isBlocked(prisma, requesterId, recipientId)) throw new FriendError('request-blocked');
 
@@ -48,7 +56,7 @@ export async function sendFriendRequest(prisma: PrismaClient, requesterId: strin
   if (reverse?.status === 'accepted') throw new FriendError('already-friends');
   if (reverse?.status === 'pending') {
     await prisma.friendship.update({ where: { id: reverse.id }, data: { status: 'accepted', respondedAt: new Date() } });
-    return;
+    return 'auto-accepted';
   }
 
   const friendCount = await prisma.friendship.count({
@@ -58,7 +66,7 @@ export async function sendFriendRequest(prisma: PrismaClient, requesterId: strin
 
   if (existing?.status === 'rejected') {
     await prisma.friendship.update({ where: { id: existing.id }, data: { status: 'pending', respondedAt: null } });
-    return;
+    return 'request-sent';
   }
 
   try {
@@ -69,6 +77,7 @@ export async function sendFriendRequest(prisma: PrismaClient, requesterId: strin
     }
     throw err;
   }
+  return 'request-sent';
 }
 
 export async function listIncomingRequests(prisma: PrismaClient, userId: string): Promise<PendingFriendRequest[]> {
@@ -86,12 +95,13 @@ export async function listIncomingRequests(prisma: PrismaClient, userId: string)
   }));
 }
 
+/** Returns the other side's user id, so the caller can push a realtime `friend:accepted` notification to them. */
 export async function respondToFriendRequest(
   prisma: PrismaClient,
   recipientId: string,
   friendshipId: string,
   accept: boolean,
-): Promise<void> {
+): Promise<{ requesterId: string }> {
   const friendship = await prisma.friendship.findUnique({ where: { id: friendshipId } });
   if (!friendship || friendship.recipientId !== recipientId) throw new FriendError('request-not-found');
   if (friendship.status !== 'pending') throw new FriendError('request-not-pending');
@@ -100,6 +110,8 @@ export async function respondToFriendRequest(
     where: { id: friendshipId },
     data: { status: accept ? 'accepted' : 'rejected', respondedAt: new Date() },
   });
+
+  return { requesterId: friendship.requesterId };
 }
 
 export async function removeFriend(prisma: PrismaClient, userId: string, friendshipId: string): Promise<void> {

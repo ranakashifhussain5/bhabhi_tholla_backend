@@ -1,4 +1,4 @@
-export type RateLimitCategory = 'chat:send' | 'chat:report' | 'privateroom:join' | 'quickplay:join';
+export type RateLimitCategory = 'chat:send' | 'chat:report' | 'friend:invite' | 'privateroom:join' | 'quickplay:join';
 
 export interface RateLimitConfig {
   windowMs: number;
@@ -8,6 +8,7 @@ export interface RateLimitConfig {
 export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitCategory, RateLimitConfig>> = {
   'chat:send': { windowMs: 10_000, max: 8 },
   'chat:report': { windowMs: 60_000, max: 3 },
+  'friend:invite': { windowMs: 10_000, max: 5 },
   'privateroom:join': { windowMs: 10_000, max: 5 },
   'quickplay:join': { windowMs: 10_000, max: 5 },
 };

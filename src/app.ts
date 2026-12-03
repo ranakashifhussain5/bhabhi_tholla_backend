@@ -23,10 +23,13 @@ import {
   sendFriendRequest,
   setUsername,
 } from './friends/index.js';
+import type { PresenceNotifier } from './realtime/presence.js';
 
 export interface AppDeps {
   prisma: PrismaClient;
   jwtSecrets: JwtSecrets;
+  /** Lets a REST route push a realtime event to a connected user - absent in tests/contexts with no live socket server (then it's a no-op). */
+  presence?: PresenceNotifier;
 }
 
 // Capped at 72 (the common bcrypt-era convention) so an arbitrarily long
@@ -41,7 +44,7 @@ const friendRequestBodySchema = z.object({ recipientUsername: z.string().min(1) 
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
-  const { prisma, jwtSecrets } = deps;
+  const { prisma, jwtSecrets, presence } = deps;
 
   // Awaited deliberately: routes defined before this plugin's onRequest
   // hook actually finishes registering do not reliably get rate-limited,
@@ -190,7 +193,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!recipient) return reply.code(404).send({ error: 'user-not-found' });
 
       try {
-        await sendFriendRequest(prisma, userId, recipient.id);
+        const outcome = await sendFriendRequest(prisma, userId, recipient.id);
+        presence?.notifyUser(
+          recipient.id,
+          outcome === 'auto-accepted' ? 'friend:accepted' : 'friend:request',
+          { fromUserId: userId },
+        );
         return { ok: true };
       } catch (err) {
         if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
@@ -214,7 +222,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!userId) return reply.code(401).send({ error: 'unauthorized' });
 
       try {
-        await respondToFriendRequest(prisma, userId, request.params.id, true);
+        const { requesterId } = await respondToFriendRequest(prisma, userId, request.params.id, true);
+        presence?.notifyUser(requesterId, 'friend:accepted', { byUserId: userId });
         return { ok: true };
       } catch (err) {
         if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });

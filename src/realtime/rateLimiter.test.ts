@@ -5,6 +5,7 @@ import type { RateLimitCategory, RateLimitConfig } from './rateLimiter.js';
 const limits: Readonly<Record<RateLimitCategory, RateLimitConfig>> = {
   'chat:send': { windowMs: 1000, max: 2 },
   'chat:report': { windowMs: 1000, max: 1 },
+  'friend:invite': { windowMs: 1000, max: 2 },
   'privateroom:join': { windowMs: 1000, max: 2 },
   'quickplay:join': { windowMs: 1000, max: 2 },
 };
