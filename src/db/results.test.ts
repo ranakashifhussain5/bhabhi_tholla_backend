@@ -48,6 +48,7 @@ function makeFinishedRoom(options: {
     knowledge: null,
     startedAt: new Date(),
     resultPersisted: false,
+    resolvingRound: false,
   };
 }
 

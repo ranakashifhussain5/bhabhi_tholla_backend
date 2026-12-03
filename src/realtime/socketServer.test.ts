@@ -53,10 +53,11 @@ async function createTestServer(
   turnTimeoutMs: number,
   rateLimits?: Readonly<Record<RateLimitCategory, RateLimitConfig>>,
   rateLimitMuteMs?: number,
-  // 0 here (not gameplay.ts's real-production default) so a bot-filled
+  // 0 here (not gameplay.ts's real-production defaults) so a bot-filled
   // game in these tests resolves on real wall-clock time without actually
-  // waiting out each bot's "thinking" delay.
+  // waiting out each bot's "thinking" delay or each round's resolve delay.
   botMoveDelayMs = 0,
+  roundResolveDelayMs = 0,
 ): Promise<TestServer> {
   const httpServer = createServer();
   const realtime = attachSocketServer(httpServer, {
@@ -64,6 +65,7 @@ async function createTestServer(
     prisma,
     jwtSecrets,
     botMoveDelayMs,
+    roundResolveDelayMs,
     ...(rateLimits ? { rateLimits } : {}),
     ...(rateLimitMuteMs === undefined ? {} : { rateLimitMuteMs }),
   });

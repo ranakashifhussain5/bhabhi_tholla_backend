@@ -28,6 +28,15 @@ export interface Room {
   startedAt: Date | null;
   /** Set once by db/results.ts after persisting - guards against double-writing a result if notify() fires again post-game-over. */
   resultPersisted: boolean;
+  /**
+   * True from the moment a round-ending move is applied until its
+   * deferred commit actually lands (see gameplay.ts's `applyMoveAndSchedule`
+   * and `DEFAULT_ROUND_RESOLVE_DELAY_MS`) - `state`/`knowledge` are real
+   * and validated during that window, just not yet advanced to the next
+   * round, so anything reading them (another seat's disconnect, a stray
+   * extra play-card) has to check this first.
+   */
+  resolvingRound: boolean;
 }
 
 export function createLobbyRoom(options: {
@@ -49,6 +58,7 @@ export function createLobbyRoom(options: {
     knowledge: null,
     startedAt: null,
     resultPersisted: false,
+    resolvingRound: false,
   };
 }
 

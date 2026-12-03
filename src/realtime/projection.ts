@@ -27,6 +27,19 @@ export interface PlayerView {
   yourTurn: boolean;
   /** Which of the viewer's own cards are legal to play right now; empty when it isn't their turn. */
   legalMoves: Card[];
+  /**
+   * True only for the brief preview broadcast sent right after a
+   * round-ending move lands, before its commit (see gameplay.ts's
+   * `DEFAULT_ROUND_RESOLVE_DELAY_MS`) - `seats`/`round` here already
+   * reflect that move (so the client can show it), but `finishOrder`/
+   * `gameOver` do not yet, since the round hasn't actually resolved. The
+   * real, authoritative broadcast that follows moments later has this
+   * false again. A client that diffs two consecutive views to detect an
+   * escape/thulla (there's no event for that otherwise) needs to skip a
+   * `resolving: true` view as a diff point, or it'll see seat card
+   * counts drop a step early and miss the transition entirely.
+   */
+  resolving: boolean;
 }
 
 /**
@@ -67,5 +80,6 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
     gameOver: state.gameOver,
     yourTurn,
     legalMoves: yourTurn ? getLegalMoves(state, viewerSeat) : [],
+    resolving: room.resolvingRound,
   };
 }

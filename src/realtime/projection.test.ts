@@ -39,6 +39,19 @@ describe('buildPlayerView', () => {
     expect(buildPlayerView(room, 1).legalMoves).toEqual([card('H', 2)]);
   });
 
+  it('reports resolving straight off the room, for a client to tell a preview apart from the real state', () => {
+    const room = makeTestRoom({
+      hands: [[card('H', 4)], [card('H', 2)]],
+      round: { phase: 'normal-round', turnOrder: [0, 1], nextToActIndex: 0, plays: [] },
+      playerIds: ['alice', 'bob'],
+    });
+
+    expect(buildPlayerView(room, 0).resolving).toBe(false);
+
+    room.resolvingRound = true;
+    expect(buildPlayerView(room, 0).resolving).toBe(true);
+  });
+
   it('throws if the game has not started', () => {
     const room = makeTestRoom({
       hands: [[card('H', 4)], [card('H', 2)]],

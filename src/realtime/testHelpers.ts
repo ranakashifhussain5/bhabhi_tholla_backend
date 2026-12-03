@@ -30,5 +30,6 @@ export function makeTestRoom(options: {
     knowledge: createKnowledge(playerCount),
     startedAt: new Date(),
     resultPersisted: false,
+    resolvingRound: false,
   };
 }
