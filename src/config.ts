@@ -12,6 +12,11 @@ const envSchema = z
     FIREBASE_PROJECT_ID: z.string().min(1).optional(),
     FIREBASE_CLIENT_EMAIL: z.string().min(1).optional(),
     FIREBASE_PRIVATE_KEY: z.string().min(1).optional(),
+    // Optional: custom avatar upload (see profile/avatarUpload.ts) is
+    // disabled, not fatal, if any of these are unset - preset avatars still work.
+    CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
+    CLOUDINARY_API_KEY: z.string().min(1).optional(),
+    CLOUDINARY_API_SECRET: z.string().min(1).optional(),
   })
   .refine((data) => data.JWT_ACCESS_SECRET !== data.JWT_REFRESH_SECRET, {
     message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must not be the same value',

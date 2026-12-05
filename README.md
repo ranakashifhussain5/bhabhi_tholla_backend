@@ -42,6 +42,7 @@ whether Postgres is Dockerized or native.
 | `JWT_ACCESS_SECRET` | Signs short-lived (15m) access tokens - 32+ chars, must differ from `JWT_REFRESH_SECRET` |
 | `JWT_REFRESH_SECRET` | Signs long-lived (30d) refresh tokens - 32+ chars, must differ from `JWT_ACCESS_SECRET` |
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Optional - from a Firebase service account key. Push notifications (see "Push notifications" below) are disabled, not fatal, if any are unset |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Optional - from a Cloudinary dashboard. Enables custom avatar upload (`POST /me/avatar/upload`); preset avatars work without it |
 
 ## npm scripts
 
@@ -85,8 +86,12 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | `POST /auth/refresh` | `{ refreshToken }` | no | 20/min | `{ accessToken, refreshToken }` - rotates both |
 | `POST /auth/link` | `{ email, password }` | `Authorization: Bearer <accessToken>` | 20/min | `{ ok: true, tokens: { accessToken, refreshToken } }` - upgrades the authenticated guest in place, or changes its password if already linked |
 | `POST /auth/login` | `{ email, password }` | no | 10/min | `{ accessToken, refreshToken }` |
-| `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, rankPoints, tier }` |
+| `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, name: string \| null, avatarPresetId: number \| null, avatarUrl: string \| null, rankPoints, tier }` |
 | `POST /me/username` | `{ username }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's public handle (409 if taken, 429 if changed within the last 30 days, 400 if invalid or profane) |
+| `POST /me/name` | `{ name }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's display name, 1-50 chars. Unlike username: no cooldown, no uniqueness (400 if empty/too long/profane) |
+| `POST /me/email` | `{ newEmail, password }` | Bearer | 10/min | `{ ok: true }` - changes the email on an already-linked account; confirms identity with the current password rather than verifying the new address (see "Profile" below). 403 wrong password, 409 email already in use |
+| `POST /me/avatar/preset` | `{ presetId }` | Bearer | 10/min | `{ ok: true }` - sets the avatar to one of `PRESET_AVATAR_COUNT` built-in presets (artwork is bundled client-side, this just records the id), clearing any uploaded avatar. 400 if out of range |
+| `POST /me/avatar/upload` | multipart `file` (image, ≤2MB) | Bearer | 10/min | `{ ok: true, avatarUrl }` - uploads a custom avatar to Cloudinary, clearing any preset. 400 wrong type/empty, 413 too large, 503 if Cloudinary isn't configured |
 | `POST /me/fcm-token` | `{ token }` | Bearer | 10/min | `{ ok: true }` - registers/replaces the caller's push-notification device token (see "Push notifications" below) |
 | `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, username }[] }` - prefix match, max 20, excludes the caller |
 | `POST /friends/request` | `{ recipientUsername }` | Bearer | 20/min | `{ ok: true }` - 404 unknown username, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
@@ -139,6 +144,32 @@ server has no `FIREBASE_PROJECT_ID`/`FIREBASE_CLIENT_EMAIL`/
 `FIREBASE_PRIVATE_KEY` configured (push is entirely optional - everything
 else works without it), the event is simply not delivered, same as before
 push existed. There's no queue or retry beyond that one attempt.
+
+### Profile
+
+`username` (set via `POST /me/username`) stays the public, rate-limited,
+unique handle used for friend search - `name`, `avatarPresetId`, and
+`avatarUrl` are the separate, freely-editable profile fields a player sees
+on their own profile screen:
+
+- **Name** (`POST /me/name`) - a display name, 1-50 characters, checked
+  against the same profanity filter as `username` but with no cooldown and
+  no uniqueness requirement.
+- **Email** (`POST /me/email`) - changes the email on an account that
+  already linked one via `POST /auth/link`. Requires the current password
+  rather than verifying the new address, since no email-sending service is
+  configured in this project; weaker than a verify-by-link flow (a typo'd
+  address is never caught) but still requires something a stolen access
+  token alone wouldn't have. Doesn't bump `tokenVersion` - the password
+  itself hasn't changed, so other sessions stay logged in.
+- **Avatar** - `avatarPresetId` and `avatarUrl` are mutually exclusive;
+  setting one clears the other. `POST /me/avatar/preset` just records an id
+  (the artwork itself ships inside the client app, so this needs no storage
+  or moderation). `POST /me/avatar/upload` is a custom image upload to
+  Cloudinary, and is entirely optional infrastructure: with no
+  `CLOUDINARY_CLOUD_NAME`/`CLOUDINARY_API_KEY`/`CLOUDINARY_API_SECRET`
+  configured it returns `503` while presets keep working normally, the same
+  "optional, not fatal" shape as push notifications above.
 
 ## Socket.IO contract
 

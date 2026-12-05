@@ -266,6 +266,9 @@ describe('POST /auth/link and /auth/login', () => {
 interface MeResponseBody {
   userId: string;
   email: string | null;
+  name: string | null;
+  avatarPresetId: number | null;
+  avatarUrl: string | null;
   rankPoints: number;
   tier: string;
 }
@@ -397,6 +400,165 @@ describe('POST /me/username', () => {
     });
 
     expect(response.statusCode).toBe(409);
+  });
+});
+
+describe('POST /me/name', () => {
+  it('sets a valid display name', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/name',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { name: 'Alice' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const me = await app.inject({
+      method: 'GET',
+      url: '/me',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+    });
+    expect(me.json<MeResponseBody>().name).toBe('Alice');
+  });
+
+  it('rejects an empty name with 400', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/name',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { name: '' },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a request with no access token', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'POST', url: '/me/name', payload: { name: 'Alice' } });
+    expect(response.statusCode).toBe(401);
+  });
+});
+
+describe('POST /me/email', () => {
+  it('changes the email when the password matches', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    await app.inject({
+      method: 'POST',
+      url: '/auth/link',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { email: 'original@example.com', password: 'password123' },
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/email',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { newEmail: 'changed@example.com', password: 'password123' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const me = await app.inject({
+      method: 'GET',
+      url: '/me',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+    });
+    expect(me.json<MeResponseBody>().email).toBe('changed@example.com');
+  });
+
+  it('rejects a wrong password with 403', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    await app.inject({
+      method: 'POST',
+      url: '/auth/link',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { email: 'original@example.com', password: 'password123' },
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/email',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { newEmail: 'changed@example.com', password: 'wrong-password' },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
+  it('rejects an invalid email with 400', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/email',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { newEmail: 'not-an-email', password: 'password123' },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+});
+
+describe('POST /me/avatar/preset', () => {
+  it('sets a valid preset id', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/avatar/preset',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { presetId: 3 },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const me = await app.inject({
+      method: 'GET',
+      url: '/me',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+    });
+    expect(me.json<MeResponseBody>().avatarPresetId).toBe(3);
+  });
+
+  it('rejects an out-of-range preset id with 400', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/avatar/preset',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { presetId: 999 },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+});
+
+describe('POST /me/avatar/upload', () => {
+  it('returns 503 when Storage is not configured', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from('fake-image')], { type: 'image/png' }), 'avatar.png');
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/avatar/upload',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: form,
+    });
+
+    expect(response.statusCode).toBe(503);
   });
 });
 

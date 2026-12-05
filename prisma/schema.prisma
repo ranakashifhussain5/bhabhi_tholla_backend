@@ -15,6 +15,12 @@ model User {
   username     String?  @unique
   /** Rate-limits how often username can change (see the friends-system plan's decision log). */
   usernameChangedAt DateTime?
+  /** Display name shown in-game - unlike username, freely editable (no cooldown, no uniqueness). */
+  name         String?
+  /** Set when the avatar is a built-in preset (see profile/avatarPresets.ts) rather than an uploaded image. Mutually exclusive with avatarUrl. */
+  avatarPresetId Int?
+  /** Set when the avatar is a custom uploaded image (Firebase Storage URL). Mutually exclusive with avatarPresetId. */
+  avatarUrl    String?
   /** FCM device token for push notifications when the user has no live socket connection (friend:request/accepted/invite only). Null if never registered or push is unconfigured. */
   fcmToken     String?
   rankPoints   Int      @default(0)

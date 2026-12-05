@@ -1,3 +1,4 @@
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -23,6 +24,7 @@ import {
   sendFriendRequest,
   setUsername,
 } from './friends/index.js';
+import { changeEmail, MAX_AVATAR_BYTES, ProfileError, setAvatarPreset, setName, uploadAvatar } from './profile/index.js';
 import type { PresenceNotifier } from './realtime/presence.js';
 
 export interface AppDeps {
@@ -42,6 +44,9 @@ const refreshBodySchema = z.object({ refreshToken: z.string().min(1) });
 const usernameBodySchema = z.object({ username: z.string().min(1) });
 const friendRequestBodySchema = z.object({ recipientUsername: z.string().min(1) });
 const fcmTokenBodySchema = z.object({ token: z.string().min(1) });
+const nameBodySchema = z.object({ name: z.string().min(1) });
+const changeEmailBodySchema = z.object({ newEmail: z.string().email(), password: z.string().min(1) });
+const avatarPresetBodySchema = z.object({ presetId: z.number().int() });
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
@@ -51,6 +56,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // hook actually finishes registering do not reliably get rate-limited,
   // even though app.ready() later reports success either way.
   await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
+  await app.register(multipart, { limits: { fileSize: MAX_AVATAR_BYTES } });
 
   app.get('/health', () => {
     return { status: 'ok' };
@@ -141,10 +147,94 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return {
       userId: user.id,
       email: user.email,
+      name: user.name,
+      avatarPresetId: user.avatarPresetId,
+      avatarUrl: user.avatarUrl,
       rankPoints: user.rankPoints,
       tier: tierForPoints(user.rankPoints),
     };
   });
+
+  app.post(
+    '/me/name',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = nameBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        await setName(prisma, userId, body.data.name);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ProfileError) return reply.code(profileErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    '/me/email',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = changeEmailBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        await changeEmail(prisma, userId, body.data.newEmail, body.data.password);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ProfileError) return reply.code(profileErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    '/me/avatar/preset',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = avatarPresetBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        await setAvatarPreset(prisma, userId, body.data.presetId);
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ProfileError) return reply.code(profileErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    '/me/avatar/upload',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const file = await request.file();
+      if (!file) return reply.code(400).send({ error: 'invalid-request' });
+
+      const buffer = await file.toBuffer();
+      try {
+        const avatarUrl = await uploadAvatar(prisma, userId, buffer, file.mimetype);
+        return { ok: true, avatarUrl };
+      } catch (err) {
+        if (err instanceof ProfileError) return reply.code(profileErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
 
   app.post(
     '/me/username',
@@ -306,6 +396,21 @@ async function requireUserId(request: FastifyRequest, jwtSecrets: JwtSecrets): P
     return await verifyToken(header.slice('Bearer '.length), jwtSecrets.accessSecret, 'access');
   } catch {
     return null;
+  }
+}
+
+function profileErrorStatusCode(reason: string): number {
+  switch (reason) {
+    case 'user-not-found':
+      return 401;
+    case 'invalid-password':
+      return 403;
+    case 'avatar-upload-not-configured':
+      return 503;
+    case 'email-already-in-use':
+      return 409;
+    default:
+      return 400;
   }
 }
 
