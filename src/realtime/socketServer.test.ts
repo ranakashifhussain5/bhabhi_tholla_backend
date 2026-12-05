@@ -607,4 +607,96 @@ describe('socketServer integration (real socket.io-client)', () => {
       pool.closeAll();
     }
   });
+
+  it('evicts a private room that was created but never started once it outlives the sweep\'s max age', async () => {
+    // Its own dedicated server, not the shared one: the sweep needs a
+    // short max-age/interval to observe within a test's lifetime, unlike
+    // every other test here which must never have it fire by accident.
+    const httpServer = createServer();
+    const realtime = attachSocketServer(httpServer, {
+      prisma,
+      jwtSecrets,
+      staleRoomMaxAgeMs: 50,
+      staleRoomSweepIntervalMs: 20,
+    });
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, resolve);
+    });
+    const { port } = httpServer.address() as AddressInfo;
+    const pool = new SocketPool();
+    try {
+      const alice = await createGuestSession(prisma, jwtSecrets);
+      const aliceSocket = pool.connect(`http://localhost:${port}`, alice.tokens.accessToken);
+      await new Promise<void>((resolve) => aliceSocket.on('connect', resolve));
+
+      const created = await new Promise<{ roomId: string }>((resolve) => {
+        aliceSocket.emit('privateroom:create', {}, resolve);
+      });
+      expect(realtime.repository.get(created.roomId)).toBeDefined();
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect(realtime.repository.get(created.roomId)).toBeUndefined();
+    } finally {
+      pool.closeAll();
+      realtime.shutdown();
+      await realtime.io.close();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    }
+  });
+
+  it('never sweeps a private room once its game has actually started', async () => {
+    const httpServer = createServer();
+    const realtime = attachSocketServer(httpServer, {
+      prisma,
+      jwtSecrets,
+      staleRoomMaxAgeMs: 50,
+      staleRoomSweepIntervalMs: 20,
+    });
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, resolve);
+    });
+    const { port } = httpServer.address() as AddressInfo;
+    const pool = new SocketPool();
+    try {
+      const guests = await Promise.all(
+        Array.from({ length: 3 }, () => createGuestSession(prisma, jwtSecrets)),
+      );
+      const [hostSocket, ...joinerSockets] = guests.map((g) =>
+        pool.connect(`http://localhost:${port}`, g.tokens.accessToken),
+      );
+      await Promise.all(guests.map((_, i) => new Promise<void>((resolve) => {
+        const socket = i === 0 ? hostSocket! : joinerSockets[i - 1]!;
+        socket.on('connect', resolve);
+      })));
+
+      const created = await new Promise<{ roomId: string; roomCode: string }>((resolve) => {
+        hostSocket!.emit('privateroom:create', {}, resolve);
+      });
+      await Promise.all(
+        joinerSockets.map(
+          (socket) =>
+            new Promise<void>((resolve) => {
+              socket.emit('privateroom:join', { roomCode: created.roomCode }, () => resolve());
+            }),
+        ),
+      );
+      await new Promise<AckResponse>((resolve) => {
+        hostSocket!.emit('privateroom:start', { roomId: created.roomId }, resolve);
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect(realtime.repository.get(created.roomId)).toBeDefined();
+    } finally {
+      pool.closeAll();
+      realtime.shutdown();
+      await realtime.io.close();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    }
+  });
 });

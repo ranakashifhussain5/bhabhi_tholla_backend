@@ -56,7 +56,7 @@ interface SocketData {
 export interface RealtimeServer {
   io: SocketIOServer;
   repository: RoomRepository;
-  /** Cancels every pending turn timer across every room - a setTimeout keeps running even after io/httpServer are closed. */
+  /** Cancels every pending turn timer across every room, plus the stale-private-room sweep - both keep running even after io/httpServer are closed. */
   shutdown: () => void;
 }
 
@@ -86,6 +86,10 @@ export interface AttachSocketServerOptions {
   botMoveDelayMs?: number;
   /** Overrides gameplay.ts's default "how long a just-resolved round stays visible" delay - mainly for tests. */
   roundResolveDelayMs?: number;
+  /** Overrides how often the stale-private-room sweep runs - mainly for tests, so an abandoned room doesn't need real wall-clock time to get evicted. */
+  staleRoomSweepIntervalMs?: number;
+  /** Overrides how old an unstarted private room has to be before the sweep evicts it - mainly for tests. */
+  staleRoomMaxAgeMs?: number;
   /** Wires this socket server's live connections into a shared presence hub, so REST friend routes can push realtime events - see presence.ts. */
   presence?: PresenceHub;
 }
@@ -151,6 +155,28 @@ export function attachSocketServer(
   const roundResolveDelayMs = options.roundResolveDelayMs ?? DEFAULT_ROUND_RESOLVE_DELAY_MS;
   const profanityFilter = options.profanityFilter ?? defaultProfanityFilter;
   const logger = options.logger ?? consoleLogger;
+
+  // A private room that's created but never started (host shares the code
+  // then never comes back, or just backs out of the screen) has no other
+  // way to ever leave `repository` - `notify()` only ever deletes a room on
+  // `gameOver`, which an unstarted room never reaches. Left unswept, these
+  // pile up for the lifetime of the process and `createPrivateRoom`'s
+  // collision-avoidance loop over `generateRoomCode`'s 9,000 codes
+  // (1000-9999) gets slower as the pile grows, eventually stalling the
+  // single event loop long enough to blow through clients' ack timeouts for
+  // *every* player currently connected, not just whoever's room create/join
+  // happens to land in that window - this is what actually produces the
+  // "network error, please try again" reports on Create/Join Room once a
+  // deployment has been up for a while.
+  const staleRoomMaxAgeMs = options.staleRoomMaxAgeMs ?? 30 * 60 * 1000;
+  const staleRoomSweepTimer = setInterval(() => {
+    const cutoff = Date.now() - staleRoomMaxAgeMs;
+    for (const room of repository.list()) {
+      if (room.state !== null) continue; // started (or finished-and-already-deleted) rooms are never this sweep's business
+      if (room.createdAt.getTime() > cutoff) continue;
+      repository.delete(room.roomId);
+    }
+  }, options.staleRoomSweepIntervalMs ?? 5 * 60 * 1000);
 
   /**
    * Flood control for the abuse-prone events (chat, reports, joining). A
@@ -541,7 +567,14 @@ export function attachSocketServer(
     });
   });
 
-  return { io, repository, shutdown: () => timers.clearAll() };
+  return {
+    io,
+    repository,
+    shutdown: () => {
+      timers.clearAll();
+      clearInterval(staleRoomSweepTimer);
+    },
+  };
 }
 
 function findSocketIdForPlayer(

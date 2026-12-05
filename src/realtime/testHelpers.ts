@@ -28,6 +28,7 @@ export function makeTestRoom(options: {
     seats,
     state: makeGame({ hands: options.hands, round: options.round }),
     knowledge: createKnowledge(playerCount),
+    createdAt: new Date(),
     startedAt: new Date(),
     resultPersisted: false,
     resolvingRound: false,

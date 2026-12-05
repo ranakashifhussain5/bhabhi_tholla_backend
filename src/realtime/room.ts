@@ -25,6 +25,8 @@ export interface Room {
   seats: SeatBinding[];
   state: GameState | null;
   knowledge: BotKnowledge | null;
+  /** When this room was created - the sweep in socketServer.ts uses this to evict a private room whose host never started it and never came back (see createPrivateRoom's doc comment there). Unrelated to startedAt, which stays null until a game actually begins. */
+  createdAt: Date;
   startedAt: Date | null;
   /** Set once by db/results.ts after persisting - guards against double-writing a result if notify() fires again post-game-over. */
   resultPersisted: boolean;
@@ -56,6 +58,7 @@ export function createLobbyRoom(options: {
     seats: [],
     state: null,
     knowledge: null,
+    createdAt: new Date(),
     startedAt: null,
     resultPersisted: false,
     resolvingRound: false,

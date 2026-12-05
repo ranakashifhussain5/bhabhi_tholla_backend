@@ -46,6 +46,7 @@ function makeFinishedRoom(options: {
     seats,
     state,
     knowledge: null,
+    createdAt: new Date(),
     startedAt: new Date(),
     resultPersisted: false,
     resolvingRound: false,
