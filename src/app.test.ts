@@ -813,6 +813,85 @@ describe('POST /me/fcm-token', () => {
   });
 });
 
+interface PointsHistoryResponseBody {
+  matches: {
+    gameId: string;
+    mode: string;
+    affectsRank: boolean;
+    playerCount: number;
+    position: number;
+    pointsDelta: number;
+    quitVoluntarily: boolean;
+    startedAt: string;
+    endedAt: string;
+  }[];
+}
+
+async function makeFinishedGame(userId: string, options: { position: number; pointsDelta: number; endedAt: Date }): Promise<string> {
+  const game = await prisma.game.create({
+    data: { mode: 'quickplay', affectsRank: true, playerCount: 4, startedAt: options.endedAt, endedAt: options.endedAt },
+  });
+  await prisma.gameParticipant.create({
+    data: { gameId: game.id, userId, seat: 0, position: options.position, pointsDelta: options.pointsDelta },
+  });
+  return game.id;
+}
+
+describe('GET /me/points-history', () => {
+  it('returns the caller\'s own matches, most recent first', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    await makeFinishedGame(guest.userId, { position: 1, pointsDelta: 30, endedAt: new Date('2026-01-01T00:00:00Z') });
+    const newer = await makeFinishedGame(guest.userId, { position: 4, pointsDelta: -25, endedAt: new Date('2026-01-02T00:00:00Z') });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/me/points-history',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const { matches } = response.json<PointsHistoryResponseBody>();
+    expect(matches).toHaveLength(2);
+    expect(matches[0]?.gameId).toBe(newer);
+    expect(matches[0]?.pointsDelta).toBe(-25);
+  });
+
+  it('does not include another player\'s matches', async () => {
+    const app = await makeApp();
+    const alice = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    const bob = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+    await makeFinishedGame(bob.userId, { position: 1, pointsDelta: 30, endedAt: new Date() });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/me/points-history',
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+
+    expect(response.json<PointsHistoryResponseBody>().matches).toEqual([]);
+  });
+
+  it('rejects a malformed `before` query param with 400', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/me/points-history?before=not-a-date',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a request with no access token', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'GET', url: '/me/points-history' });
+    expect(response.statusCode).toBe(401);
+  });
+});
+
 interface MessageBody {
   id: string;
   senderId: string;

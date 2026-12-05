@@ -93,6 +93,7 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | `POST /me/avatar/preset` | `{ presetId }` | Bearer | 10/min | `{ ok: true }` - sets the avatar to one of `PRESET_AVATAR_COUNT` built-in presets (artwork is bundled client-side, this just records the id), clearing any uploaded avatar. 400 if out of range |
 | `POST /me/avatar/upload` | multipart `file` (image, ≤2MB) | Bearer | 10/min | `{ ok: true, avatarUrl }` - uploads a custom avatar to Cloudinary, clearing any preset. 400 wrong type/empty, 413 too large, 503 if Cloudinary isn't configured |
 | `POST /me/fcm-token` | `{ token }` | Bearer | 10/min | `{ ok: true }` - registers/replaces the caller's push-notification device token (see "Push notifications" below) |
+| `GET /me/points-history?before=` | - | Bearer | 100/min | `{ matches: { gameId, mode, affectsRank, playerCount, position, pointsDelta, quitVoluntarily, startedAt, endedAt }[] }` - the caller's own finished matches, most recent first, 20 per page; pass `before` (ISO timestamp) to page further back |
 | `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, username }[] }` - prefix match, max 20, excludes the caller |
 | `POST /friends/request` | `{ recipientUsername }` | Bearer | 20/min | `{ ok: true }` - 404 unknown username, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
 | `GET /friends/requests` | - | Bearer | 100/min | `{ requests: { friendshipId, fromUserId, fromUsername, createdAt }[] }` - incoming pending requests |

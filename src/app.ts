@@ -12,6 +12,7 @@ import {
   verifyToken,
 } from './auth/index.js';
 import type { JwtSecrets } from './auth/index.js';
+import { listPointsHistory } from './db/pointsHistory.js';
 import { tierForPoints } from './db/rank.js';
 import { DmError, listConversations, listMessages, markAsRead, sendMessage } from './dm/index.js';
 import type { PrismaClient } from './generated/prisma/client.js';
@@ -274,6 +275,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return { ok: true };
     },
   );
+
+  app.get<{ Querystring: { before?: string } }>('/me/points-history', async (request, reply) => {
+    const userId = await requireUserId(request, jwtSecrets);
+    if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+    const beforeParam = request.query.before;
+    const before = beforeParam ? new Date(beforeParam) : undefined;
+    if (before && Number.isNaN(before.getTime())) return reply.code(400).send({ error: 'invalid-request' });
+
+    return { matches: await listPointsHistory(prisma, userId, before) };
+  });
 
   app.get<{ Querystring: { q?: string } }>(
     '/friends/search',
