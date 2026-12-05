@@ -35,13 +35,35 @@ export function isConfigured(): boolean {
   return initialized !== null;
 }
 
-/** Sends a data-only push (no visible notification banner is composed here - the client decides how to present `event`/`payload`). */
-export async function sendPush(token: string, event: string, payload: unknown): Promise<void> {
+export interface PushNotification {
+  title: string;
+  body: string;
+}
+
+/**
+ * Sends a push. With no `notification`, this is data-only - no visible
+ * banner is composed here, the client decides how to present
+ * `event`/`payload` (friend:request/accepted/invite's behavior: delivery
+ * depends on the client's own background handler running, which it won't
+ * if the app has been force-stopped/killed).
+ *
+ * Passing `notification` has FCM/the OS compose and show the banner itself
+ * at the system level, with no app code involved - the only way to reach a
+ * fully closed app reliably (used for dm:message; see the direct-messages
+ * plan's decision log).
+ */
+export async function sendPush(
+  token: string,
+  event: string,
+  payload: unknown,
+  notification?: PushNotification,
+): Promise<void> {
   if (!isConfigured()) return;
 
   await getMessaging().send({
     token,
     data: { event, payload: JSON.stringify(payload) },
+    ...(notification ? { notification } : {}),
   });
 }
 
@@ -51,11 +73,12 @@ export async function sendPushToUser(
   userId: string,
   event: string,
   payload: unknown,
+  notification?: PushNotification,
 ): Promise<void> {
   if (!isConfigured()) return;
 
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { fcmToken: true } });
   if (!user?.fcmToken) return;
 
-  await sendPush(user.fcmToken, event, payload);
+  await sendPush(user.fcmToken, event, payload, notification);
 }

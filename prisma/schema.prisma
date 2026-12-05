@@ -36,6 +36,8 @@ model User {
   mutesReceived   Mute[]            @relation("MutesReceived")
   friendRequestsSent     Friendship[] @relation("FriendRequestsSent")
   friendRequestsReceived Friendship[] @relation("FriendRequestsReceived")
+  messagesSent     Message[] @relation("MessagesSent")
+  messagesReceived Message[] @relation("MessagesReceived")
 }
 
 model Game {
@@ -107,4 +109,23 @@ model Friendship {
   recipient User @relation("FriendRequestsReceived", fields: [recipientId], references: [id])
 
   @@unique([requesterId, recipientId])
+}
+
+model Message {
+  id          String    @id @default(uuid())
+  senderId    String
+  recipientId String
+  text        String
+  sentAt      DateTime  @default(now())
+  /** Null until the recipient opens the thread with this sender (see dm/direct.ts's markAsRead). */
+  readAt      DateTime?
+
+  sender    User @relation("MessagesSent", fields: [senderId], references: [id])
+  recipient User @relation("MessagesReceived", fields: [recipientId], references: [id])
+
+  // Both directions are indexed - listMessages reads a pair's thread
+  // (either side can be the "from" column), and listConversations' raw
+  // aggregate query groups by the other participant from either column too.
+  @@index([senderId, recipientId, sentAt])
+  @@index([recipientId, senderId, sentAt])
 }

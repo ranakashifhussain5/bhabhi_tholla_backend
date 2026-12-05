@@ -1,5 +1,17 @@
+export interface PresenceNotification {
+  title: string;
+  body: string;
+}
+
 export interface PresenceNotifier {
-  notifyUser(userId: string, event: string, payload: unknown): void;
+  /**
+   * `notification`, when given, is only used if this falls back to a push
+   * (the recipient has no live socket) - it has FCM/the OS show a system
+   * banner even if the recipient's app is fully closed, unlike the default
+   * data-only push. Omit it for events where that's undesirable noise
+   * (friend:request/accepted/invite deliberately stay silent-by-default).
+   */
+  notifyUser(userId: string, event: string, payload: unknown, notification?: PresenceNotification): void;
 }
 
 export interface PresenceHub extends PresenceNotifier {
@@ -23,8 +35,8 @@ export function createPresenceHub(): PresenceHub {
   let delegate: PresenceNotifier = noopNotifier;
 
   return {
-    notifyUser(userId, event, payload) {
-      delegate.notifyUser(userId, event, payload);
+    notifyUser(userId, event, payload, notification) {
+      delegate.notifyUser(userId, event, payload, notification);
     },
     attach(notifier) {
       delegate = notifier;

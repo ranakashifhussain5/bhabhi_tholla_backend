@@ -13,6 +13,7 @@ import {
 } from './auth/index.js';
 import type { JwtSecrets } from './auth/index.js';
 import { tierForPoints } from './db/rank.js';
+import { DmError, listConversations, listMessages, markAsRead, sendMessage } from './dm/index.js';
 import type { PrismaClient } from './generated/prisma/client.js';
 import {
   FriendError,
@@ -47,6 +48,7 @@ const fcmTokenBodySchema = z.object({ token: z.string().min(1) });
 const nameBodySchema = z.object({ name: z.string().min(1) });
 const changeEmailBodySchema = z.object({ newEmail: z.string().email(), password: z.string().min(1) });
 const avatarPresetBodySchema = z.object({ presetId: z.number().int() });
+const dmMessageBodySchema = z.object({ text: z.string().min(1) });
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
@@ -385,6 +387,75 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { friends: await listFriends(prisma, userId) };
   });
 
+  // Listed before the parametric /dm/:userId routes below, same as
+  // /friends/search vs /friends/:id/accept.
+  app.get('/dm/conversations', async (request, reply) => {
+    const userId = await requireUserId(request, jwtSecrets);
+    if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+    return { conversations: await listConversations(prisma, userId) };
+  });
+
+  app.post<{ Params: { userId: string } }>(
+    '/dm/:userId',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const body = dmMessageBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        const message = await sendMessage(prisma, userId, request.params.userId, body.data.text);
+        // A real `notification` (not the silent data-only push every other
+        // event uses) - FCM/the OS shows this even if the recipient's app
+        // is fully closed, which a data-only payload can't reliably do.
+        presence?.notifyUser(request.params.userId, 'dm:message', message, {
+          title: 'New message',
+          body: truncateForNotification(message.text),
+        });
+        return { message };
+      } catch (err) {
+        if (err instanceof DmError) return reply.code(dmErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.get<{ Params: { userId: string }; Querystring: { before?: string } }>(
+    '/dm/:userId',
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const beforeParam = request.query.before;
+      const before = beforeParam ? new Date(beforeParam) : undefined;
+      if (before && Number.isNaN(before.getTime())) return reply.code(400).send({ error: 'invalid-request' });
+
+      try {
+        const messages = await listMessages(prisma, userId, request.params.userId, before);
+        return { messages };
+      } catch (err) {
+        if (err instanceof DmError) return reply.code(dmErrorStatusCode(err.reason)).send({ error: err.reason });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { userId: string } }>(
+    '/dm/:userId/read',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const userId = await requireUserId(request, jwtSecrets);
+      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
+
+      const changed = await markAsRead(prisma, userId, request.params.userId);
+      if (changed > 0) presence?.notifyUser(request.params.userId, 'dm:read', { byUserId: userId });
+      return { ok: true };
+    },
+  );
+
   return app;
 }
 
@@ -409,6 +480,21 @@ function profileErrorStatusCode(reason: string): number {
       return 503;
     case 'email-already-in-use':
       return 409;
+    default:
+      return 400;
+  }
+}
+
+const NOTIFICATION_PREVIEW_LENGTH = 100;
+
+function truncateForNotification(text: string): string {
+  return text.length > NOTIFICATION_PREVIEW_LENGTH ? `${text.slice(0, NOTIFICATION_PREVIEW_LENGTH)}…` : text;
+}
+
+function dmErrorStatusCode(reason: string): number {
+  switch (reason) {
+    case 'not-friends':
+      return 403;
     default:
       return 400;
   }

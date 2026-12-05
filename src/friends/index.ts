@@ -1,5 +1,6 @@
 export { FriendError } from './errors.js';
 export {
+  areFriends,
   listFriends,
   listIncomingRequests,
   MAX_FRIENDS,

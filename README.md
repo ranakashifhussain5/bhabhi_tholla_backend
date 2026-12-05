@@ -99,6 +99,10 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | `POST /friends/:id/accept` \| `POST /friends/:id/reject` | - | Bearer | 20/min | `{ ok: true }` - 404 not found/not the recipient, 409 already resolved |
 | `DELETE /friends/:id` | - | Bearer | 20/min | `{ ok: true }` - unfriends (either side can call it) |
 | `GET /friends` | - | Bearer | 100/min | `{ friends: { friendshipId, userId, username }[] }` |
+| `GET /dm/conversations` | - | Bearer | 100/min | `{ conversations: { friendshipId, userId, username, lastMessage: { text, sentAt, fromMe } \| null, unreadCount }[] }` - one entry per accepted friend (even if never messaged), sorted by most recent activity |
+| `POST /dm/:userId` | `{ text }` | Bearer | 60/min | `{ message: { id, senderId, recipientId, text, sentAt, readAt } }` - sends a direct message. 403 if not friends with `:userId`, 400 if empty/too long/profane |
+| `GET /dm/:userId?before=` | - | Bearer | 100/min | `{ messages: [...] }` - that pair's thread, oldest first, newest 50 by default; pass `before` (ISO timestamp) to page further back. 403 if not friends |
+| `POST /dm/:userId/read` | - | Bearer | 30/min | `{ ok: true }` - marks every unread message from `:userId` as read |
 
 `password` must be 8-72 characters. Signing up or linking with an email
 already in use returns `409`; bad credentials return `401`.
@@ -134,8 +138,9 @@ category disconnects the connection outright (ack error
 
 ### Push notifications
 
-`friend:request`, `friend:accepted`, and `friend:invite` normally reach
-their recipient over their live socket connection (see below). If they
+`friend:request`, `friend:accepted`, `friend:invite`, `dm:message`, and
+`dm:read` normally reach their recipient over their live socket connection
+(see below). If they
 don't have one connected right now, the server falls back to a push
 notification via Firebase Cloud Messaging, sent to whatever device token
 they last registered with `POST /me/fcm-token`. This is best-effort, not
@@ -144,6 +149,15 @@ server has no `FIREBASE_PROJECT_ID`/`FIREBASE_CLIENT_EMAIL`/
 `FIREBASE_PRIVATE_KEY` configured (push is entirely optional - everything
 else works without it), the event is simply not delivered, same as before
 push existed. There's no queue or retry beyond that one attempt.
+
+Every event above except `dm:message` sends a data-only push - no visible
+system banner, the client's own code decides how (or whether) to present
+it. That depends on the client's background handler actually running,
+which isn't guaranteed once the app has been force-stopped/killed
+(especially on iOS). `dm:message` instead sends a real FCM `notification`
+(`"New message"` / the message text, truncated to 100 characters), which
+FCM/the OS displays itself with no app code involved - the only way to
+reach a fully closed app reliably.
 
 ### Profile
 
@@ -170,6 +184,22 @@ on their own profile screen:
   `CLOUDINARY_CLOUD_NAME`/`CLOUDINARY_API_KEY`/`CLOUDINARY_API_SECRET`
   configured it returns `503` while presets keep working normally, the same
   "optional, not fatal" shape as push notifications above.
+
+### Direct messages
+
+1:1 chat between accepted friends only - `POST /dm/:userId` (and reading a
+thread, or marking it read) all return `403 not-friends` for anyone who
+isn't currently an accepted friend, including a removed ex-friend. There's
+no group chat and no "message all friends" broadcast; each friend has their
+own separate thread, same as the chat list on the client.
+
+v1 is deliberately small: text only (no images - the `Message` row has no
+attachment column), and no typing indicator. It does persist (unlike
+in-match `chat:send`, which is never stored): every message is a row in the
+`Message` table, so `GET /dm/:userId` can page back through history and
+`GET /dm/conversations` can show a last-message preview, both after a
+restart. Read receipts are a single `readAt` timestamp set by
+`POST /dm/:userId/read`, not a delivered/seen distinction.
 
 ## Socket.IO contract
 
@@ -214,6 +244,8 @@ responds with at least `{ ok: boolean, error?: string }`.
 | `friend:online` \| `friend:offline` | `{ userId }` - pushed to every currently-online accepted friend when a user connects/disconnects |
 | `friend:request` | `{ fromUserId }` - pushed if the recipient is currently connected; otherwise they'll see it on their next `GET /friends/requests` call (no queuing - no push-notification system exists yet) |
 | `friend:accepted` | `{ byUserId }` - pushed to the original requester, whether the recipient explicitly accepted or a mutual pending request got auto-accepted |
+| `dm:message` | `{ id, senderId, recipientId, text, sentAt, readAt }` - pushed to the recipient of a `POST /dm/:userId` call |
+| `dm:read` | `{ byUserId }` - pushed to the sender once `byUserId` calls `POST /dm/:userId/read` against their messages, so the sender's client can show them as seen |
 
 ### Quick phrases
 
@@ -241,6 +273,8 @@ share one real database and reset it between tests.
 | `src/db/` | Prisma client, rank/tier math, game-result persistence |
 | `src/chat/` | Messages, profanity filter, mute, reports |
 | `src/friends/` | Usernames, friend requests/search, abuse-proofing (see `plans/pending/friends-system.md`) |
+| `src/profile/` | Display name, email change, avatar presets/upload (see `plans/pending/profile-system.md`) |
+| `src/dm/` | 1:1 direct messages between accepted friends (see `plans/pending/direct-messages.md`) |
 | `src/notifications/` | Firebase Cloud Messaging wrapper - best-effort push to a user with no live socket |
 | `prisma/` | Schema and migrations |
 

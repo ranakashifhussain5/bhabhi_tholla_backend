@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { prisma } from './db/client.js';
 import { resetDb } from './db/testHelpers.js';
-import type { PresenceNotifier } from './realtime/presence.js';
+import type { PresenceNotification, PresenceNotifier } from './realtime/presence.js';
 
 interface TokenPair {
   accessToken: string;
@@ -810,5 +810,236 @@ describe('POST /me/fcm-token', () => {
     const app = await makeApp();
     const response = await app.inject({ method: 'POST', url: '/me/fcm-token', payload: { token: 'x' } });
     expect(response.statusCode).toBe(401);
+  });
+});
+
+interface MessageBody {
+  id: string;
+  senderId: string;
+  recipientId: string;
+  text: string;
+  sentAt: string;
+  readAt: string | null;
+}
+
+interface SendMessageResponseBody {
+  message: MessageBody;
+}
+
+interface MessagesListResponseBody {
+  messages: MessageBody[];
+}
+
+interface ConversationsResponseBody {
+  conversations: {
+    friendshipId: string;
+    userId: string;
+    username: string | null;
+    lastMessage: { text: string; sentAt: string; fromMe: boolean } | null;
+    unreadCount: number;
+  }[];
+}
+
+async function makeFriendedPair(
+  app: Awaited<ReturnType<typeof makeApp>>,
+): Promise<{ alice: GuestSessionBody; bob: GuestSessionBody }> {
+  const alice = await makeGuestWithUsername(app, 'alice');
+  const bob = await makeGuestWithUsername(app, 'bob');
+  await app.inject({
+    method: 'POST',
+    url: '/friends/request',
+    headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    payload: { recipientUsername: 'bob' },
+  });
+  const incoming = await app.inject({
+    method: 'GET',
+    url: '/friends/requests',
+    headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+  });
+  const { requests } = incoming.json<FriendRequestsResponseBody>();
+  await app.inject({
+    method: 'POST',
+    url: `/friends/${requests[0]!.friendshipId}/accept`,
+    headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+  });
+  return { alice, bob };
+}
+
+describe('direct messages', () => {
+  it('sends a message and returns it in GET /dm/:userId, oldest first', async () => {
+    const app = await makeApp();
+    const { alice, bob } = await makeFriendedPair(app);
+
+    const sendResponse = await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: { text: 'hey bob' },
+    });
+    expect(sendResponse.statusCode).toBe(200);
+    expect(sendResponse.json<SendMessageResponseBody>().message.text).toBe('hey bob');
+
+    const historyResponse = await app.inject({
+      method: 'GET',
+      url: `/dm/${alice.userId}`,
+      headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+    });
+    expect(historyResponse.json<MessagesListResponseBody>().messages.map((m) => m.text)).toEqual(['hey bob']);
+  });
+
+  it('notifies the recipient via presence with the message payload and a visible push notification', async () => {
+    const notified: { userId: string; event: string; payload: unknown; notification: PresenceNotification | undefined }[] = [];
+    const presence: PresenceNotifier = {
+      notifyUser: (userId, event, payload, notification) => notified.push({ userId, event, payload, notification }),
+    };
+    const app = await buildApp({ prisma, jwtSecrets, presence });
+    const { alice, bob } = await makeFriendedPair(app);
+    notified.length = 0;
+
+    await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: { text: 'hey bob' },
+    });
+
+    expect(notified).toHaveLength(1);
+    expect(notified[0]?.userId).toBe(bob.userId);
+    expect(notified[0]?.event).toBe('dm:message');
+    expect((notified[0]?.payload as MessageBody).text).toBe('hey bob');
+    // Unlike friend:accepted etc. (data-only, silent), dm:message passes a
+    // real notification - see push.ts's docstring on why a fully closed
+    // app needs this instead of the default data-only payload.
+    expect(notified[0]?.notification).toEqual({ title: 'New message', body: 'hey bob' });
+  });
+
+  it('truncates a long message in the push notification preview', async () => {
+    const notified: { notification: PresenceNotification | undefined }[] = [];
+    const presence: PresenceNotifier = {
+      notifyUser: (_userId, _event, _payload, notification) => notified.push({ notification }),
+    };
+    const app = await buildApp({ prisma, jwtSecrets, presence });
+    const { alice, bob } = await makeFriendedPair(app);
+    notified.length = 0;
+
+    const longText = 'a'.repeat(150);
+    await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: { text: longText },
+    });
+
+    expect(notified[0]?.notification?.body).toBe(`${'a'.repeat(100)}…`);
+  });
+
+  it('refuses a message to a non-friend with 403', async () => {
+    const app = await makeApp();
+    const alice = await makeGuestWithUsername(app, 'alice');
+    const bob = await makeGuestWithUsername(app, 'bob');
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: { text: 'hey bob' },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
+  it('rejects an empty body with 400', async () => {
+    const app = await makeApp();
+    const { alice, bob } = await makeFriendedPair(app);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a request with no access token', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'POST', url: '/dm/someone', payload: { text: 'hey' } });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('GET /dm/conversations lists an accepted friend with their last message and unread count', async () => {
+    const app = await makeApp();
+    const { alice, bob } = await makeFriendedPair(app);
+    await app.inject({
+      method: 'POST',
+      url: `/dm/${alice.userId}`,
+      headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+      payload: { text: 'hi alice' },
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/dm/conversations',
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const { conversations } = response.json<ConversationsResponseBody>();
+    expect(conversations).toHaveLength(1);
+    expect(conversations[0]?.username).toBe('bob');
+    expect(conversations[0]?.lastMessage?.text).toBe('hi alice');
+    expect(conversations[0]?.lastMessage?.fromMe).toBe(false);
+    expect(conversations[0]?.unreadCount).toBe(1);
+  });
+
+  it('POST /dm/:userId/read clears the unread count and notifies the sender with dm:read', async () => {
+    const notified: { userId: string; event: string; payload: unknown }[] = [];
+    const presence: PresenceNotifier = {
+      notifyUser: (userId, event, payload) => notified.push({ userId, event, payload }),
+    };
+    const app = await buildApp({ prisma, jwtSecrets, presence });
+    const { alice, bob } = await makeFriendedPair(app);
+    await app.inject({
+      method: 'POST',
+      url: `/dm/${alice.userId}`,
+      headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
+      payload: { text: 'hi alice' },
+    });
+    notified.length = 0;
+
+    const readResponse = await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}/read`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+    expect(readResponse.statusCode).toBe(200);
+    expect(notified).toEqual([{ userId: bob.userId, event: 'dm:read', payload: { byUserId: alice.userId } }]);
+
+    const conversationsResponse = await app.inject({
+      method: 'GET',
+      url: '/dm/conversations',
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+    expect(conversationsResponse.json<ConversationsResponseBody>().conversations[0]?.unreadCount).toBe(0);
+  });
+
+  it('does not notify dm:read when there was nothing unread', async () => {
+    const notified: { userId: string; event: string; payload: unknown }[] = [];
+    const presence: PresenceNotifier = {
+      notifyUser: (userId, event, payload) => notified.push({ userId, event, payload }),
+    };
+    const app = await buildApp({ prisma, jwtSecrets, presence });
+    const { alice, bob } = await makeFriendedPair(app);
+    notified.length = 0;
+
+    const readResponse = await app.inject({
+      method: 'POST',
+      url: `/dm/${bob.userId}/read`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+
+    expect(readResponse.statusCode).toBe(200);
+    expect(notified).toEqual([]);
   });
 });

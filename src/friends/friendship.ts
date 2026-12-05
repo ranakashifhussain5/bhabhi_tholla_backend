@@ -27,6 +27,20 @@ async function isBlocked(prisma: PrismaClient, requesterId: string, recipientId:
   return muted !== null || reported !== null;
 }
 
+/** Whether two users have an accepted friendship, in either direction - used to gate direct messages (see dm/direct.ts). */
+export async function areFriends(prisma: PrismaClient, aId: string, bId: string): Promise<boolean> {
+  const friendship = await prisma.friendship.findFirst({
+    where: {
+      status: 'accepted',
+      OR: [
+        { requesterId: aId, recipientId: bId },
+        { requesterId: bId, recipientId: aId },
+      ],
+    },
+  });
+  return friendship !== null;
+}
+
 export type SendFriendRequestOutcome = 'request-sent' | 'auto-accepted';
 
 /**

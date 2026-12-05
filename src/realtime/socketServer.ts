@@ -133,7 +133,7 @@ export function attachSocketServer(
   /** One active connection per account at a time - a new one kicks the previous socket off (section: single-session enforcement). Doubles as the friends-system presence map (who's online, and where to push a realtime event). */
   const activeConnections = new Map<string, string>();
   options.presence?.attach({
-    notifyUser(userId, event, payload) {
+    notifyUser(userId, event, payload, notification) {
       const socketId = activeConnections.get(userId);
       if (socketId) {
         io.to(socketId).emit(event, payload);
@@ -142,7 +142,7 @@ export function attachSocketServer(
       // Not connected right now - fall back to a push notification if the
       // user has a registered device token (no-op if they don't, or if
       // push isn't configured at all - see notifications/push.ts).
-      void sendPushToUser(options.prisma, userId, event, payload);
+      void sendPushToUser(options.prisma, userId, event, payload, notification);
     },
   });
   const rateLimiter = new SocketRateLimiter(options.rateLimits ?? DEFAULT_RATE_LIMITS, options.rateLimitMuteMs);
