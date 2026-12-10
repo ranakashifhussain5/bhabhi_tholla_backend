@@ -16,6 +16,10 @@ export function makeTestRoom(options: {
     connected: playerId !== null,
     socketId: playerId,
     quitVoluntarily: false,
+    name: null,
+    avatarPresetId: null,
+    avatarUrl: null,
+    username: null,
   }));
 
   return {

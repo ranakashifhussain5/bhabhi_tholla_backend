@@ -1,6 +1,6 @@
 import { createGame } from '../engine/index.js';
 import type { GameState } from '../engine/index.js';
-import { createKnowledge } from '../bots/index.js';
+import { createKnowledge, pickBotPersonas } from '../bots/index.js';
 import type { BotKnowledge } from '../bots/index.js';
 
 export type RoomMode = 'quick-play' | 'private';
@@ -13,6 +13,13 @@ export interface SeatBinding {
   socketId: string | null;
   /** Set by a deliberate quit (section 7), never by a network disconnect. Blocks reclaiming the seat and is Phase 4's signal to apply the quit penalty instead of normal position scoring. */
   quitVoluntarily: boolean;
+  /** Name shown at the table: the player's profile name (filled in by `loadSeatProfiles` once the DB answers), or a bot persona's. Kept when a bot takes over a human's seat, so the seat doesn't change identity mid-game. */
+  name: string | null;
+  /** Built-in avatar preset id (mutually exclusive with avatarUrl, like the User row). */
+  avatarPresetId: number | null;
+  avatarUrl: string | null;
+  /** The player's unique username (filled in by `loadSeatProfiles`), so a client can send a friend request from the table; `name` may be a non-unique display name. Null for bots and players who never set one. */
+  username: string | null;
 }
 
 export interface Room {
@@ -75,14 +82,23 @@ export function startGame(room: Room, playerIds: ReadonlyArray<string | null>): 
   room.state = createGame(playerCount);
   room.knowledge = createKnowledge(playerCount);
   room.startedAt = new Date();
-  room.seats = playerIds.map((playerId, seat) => ({
-    seat,
-    playerId,
-    isBot: playerId === null,
-    connected: playerId !== null,
-    socketId: null,
-    quitVoluntarily: false,
-  }));
+  const personas = pickBotPersonas(playerIds.filter((id) => id === null).length);
+  let nextPersona = 0;
+  room.seats = playerIds.map((playerId, seat) => {
+    const persona = playerId === null ? personas[nextPersona++]! : null;
+    return {
+      seat,
+      playerId,
+      isBot: playerId === null,
+      connected: playerId !== null,
+      socketId: null,
+      quitVoluntarily: false,
+      name: persona?.name ?? null,
+      avatarPresetId: persona?.avatarPresetId ?? null,
+      avatarUrl: null,
+      username: null,
+    };
+  });
 }
 
 export function findSeatByPlayerId(room: Room, playerId: string): SeatBinding | undefined {

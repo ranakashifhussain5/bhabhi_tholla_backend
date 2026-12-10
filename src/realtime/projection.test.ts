@@ -14,8 +14,8 @@ describe('buildPlayerView', () => {
     const aliceView = buildPlayerView(room, 0);
     expect(aliceView.hand).toEqual([card('H', 4), card('H', 9)]);
     expect(aliceView.seats).toEqual([
-      { seat: 0, cardCount: 2, isBot: false, connected: true, escaped: false },
-      { seat: 1, cardCount: 2, isBot: false, connected: true, escaped: false },
+      { seat: 0, cardCount: 2, isBot: false, connected: true, escaped: false, name: null, avatarPresetId: null, avatarUrl: null, username: null },
+      { seat: 1, cardCount: 2, isBot: false, connected: true, escaped: false, name: null, avatarPresetId: null, avatarUrl: null, username: null },
     ]);
 
     const bobView = buildPlayerView(room, 1);
@@ -61,5 +61,23 @@ describe('buildPlayerView', () => {
     room.state = null;
 
     expect(() => buildPlayerView(room, 0)).toThrow(/no game in progress/);
+  });
+
+  it("reports a human seat's username (for friend requests from the table) but never a bot's", () => {
+    const room = makeTestRoom({
+      hands: [[card('H', 4)], [card('H', 2)], [card('D', 3)]],
+      round: { phase: 'normal-round', turnOrder: [0, 1, 2], nextToActIndex: 0, plays: [] },
+      playerIds: ['alice', 'bob', null],
+    });
+    room.seats[0]!.username = 'alice_99';
+    room.seats[0]!.name = 'Alice Display';
+    // A human who quit mid-game is taken over by a bot: the seat keeps its
+    // identity but is no longer someone you can add from here.
+    room.seats[1]!.username = 'bob_k';
+    room.seats[1]!.isBot = true;
+
+    const seats = buildPlayerView(room, 0).seats;
+    expect(seats.map((s) => s.username)).toEqual(['alice_99', null, null]);
+    expect(seats[0]!.name).toBe('Alice Display');
   });
 });

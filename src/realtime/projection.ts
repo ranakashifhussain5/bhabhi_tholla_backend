@@ -8,6 +8,11 @@ export interface SeatView {
   isBot: boolean;
   connected: boolean;
   escaped: boolean;
+  name: string | null;
+  avatarPresetId: number | null;
+  avatarUrl: string | null;
+  /** Unique username for a human seat (see SeatBinding.username); null for bots. */
+  username: string | null;
 }
 
 export interface RoundView {
@@ -61,13 +66,22 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
   return {
     viewerSeat,
     hand: [...viewer.hand],
-    seats: state.players.map((player, seat) => ({
-      seat,
-      cardCount: player.hand.length,
-      isBot: room.seats[seat]!.isBot,
-      connected: room.seats[seat]!.connected,
-      escaped: state.escaped[seat]!,
-    })),
+    seats: state.players.map((player, seat) => {
+      const binding = room.seats[seat]!;
+      return {
+        seat,
+        cardCount: player.hand.length,
+        isBot: binding.isBot,
+        // A bot-filled seat (no player behind it) is always "present" -
+        // reporting it as disconnected would grey it out on the table.
+        connected: binding.playerId === null ? true : binding.connected,
+        escaped: state.escaped[seat]!,
+        name: binding.name,
+        avatarPresetId: binding.avatarPresetId,
+        avatarUrl: binding.avatarUrl,
+        username: binding.isBot ? null : binding.username,
+      };
+    }),
     round: state.round
       ? {
           phase: state.round.phase,

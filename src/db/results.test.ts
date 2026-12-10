@@ -34,6 +34,10 @@ function makeFinishedRoom(options: {
     connected: !quitSeats.has(seat),
     socketId: null,
     quitVoluntarily: quitSeats.has(seat),
+    name: null,
+    avatarPresetId: null,
+    avatarUrl: null,
+    username: null,
   }));
 
   return {

@@ -236,7 +236,7 @@ responds with at least `{ ok: boolean, error?: string }`.
 | Event | Payload |
 | --- | --- |
 | `room:joined` | `{ roomId, seat }` - sent once when a quick-play match is found |
-| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver` - **never contains another player's hand** |
+| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver`, and per seat `name`/`avatarPresetId`/`avatarUrl` plus `username` (the unique handle for `POST /friends/request`; `null` for bots) - **never contains another player's hand** |
 | `privateroom:lobby` | `{ pendingPlayerIds }` - broadcast to a private room's lobby as players join |
 | `chat:message` | `{ seat, text, sentAt }` - never sent to a socket that has muted the sender |
 | `session:kicked` | `{ reason: "signed-in-elsewhere" }` - sent to a connection right before the server disconnects it because the same account connected again elsewhere |

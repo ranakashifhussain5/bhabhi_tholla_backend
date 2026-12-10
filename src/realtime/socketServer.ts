@@ -111,6 +111,7 @@ const chatSendSchema = z.object({ text: z.string() });
 const mutePayloadSchema = z.object({ mutedPlayerId: z.string().min(1) });
 const reportPayloadSchema = z.object({ reportedPlayerId: z.string().min(1), message: z.string() });
 const friendInvitePayloadSchema = z.object({ friendId: z.string().min(1) });
+const friendInviteDeclinePayloadSchema = z.object({ fromUserId: z.string().min(1), roomId: z.string().min(1) });
 
 function parsePayload<T>(schema: z.ZodType<T>, payload: unknown): T | null {
   const result = schema.safeParse(payload);
@@ -223,22 +224,78 @@ export function attachSocketServer(
     })();
   });
 
-  function notify(room: Room): void {
+  /** In-flight result writes, keyed by roomId - see notify(). */
+  const pendingResultWrites = new Map<string, Promise<void>>();
+
+  function emitRoomState(room: Room): void {
     for (const seat of room.seats) {
       if (seat.isBot || seat.socketId === null) continue;
       io.to(seat.socketId).emit('room:state', buildPlayerView(room, seat.seat));
     }
-    if (room.state?.gameOver) {
+  }
+
+  /**
+   * Fills each human seat's name/avatar from their profile, then re-sends
+   * room:state so the table shows them. Bot-filled seats already carry a
+   * persona from startGame. Best-effort: on a DB error the seats just keep
+   * the client's "Seat N" fallback.
+   */
+  function loadSeatProfiles(room: Room): void {
+    const ids = room.seats.flatMap((s) => (s.playerId ? [s.playerId] : []));
+    if (ids.length === 0) return;
+    void (async () => {
+      try {
+        const users = await prisma.user.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, name: true, username: true, avatarPresetId: true, avatarUrl: true },
+        });
+        const byId = new Map(users.map((u) => [u.id, u]));
+        for (const seat of room.seats) {
+          const user = seat.playerId ? byId.get(seat.playerId) : undefined;
+          if (!user) continue;
+          seat.name = user.name ?? user.username ?? null;
+          seat.username = user.username ?? null;
+          seat.avatarPresetId = user.avatarPresetId;
+          seat.avatarUrl = user.avatarUrl;
+        }
+        if (room.state && repository.get(room.roomId)) emitRoomState(room);
+      } catch (err) {
+        logger.error(`Failed to load seat profiles for room ${room.roomId}: ${String(err)}`);
+      }
+    })();
+  }
+
+  function notify(room: Room): void {
+    if (!room.state?.gameOver) {
+      emitRoomState(room);
+      return;
+    }
+
+    // The gameOver broadcast is held back until the result (and every
+    // player's new rankPoints) is committed. Clients read GET /me as soon as
+    // they see gameOver to show the rank delta - broadcasting first meant
+    // they raced the write and saw stale points (a "+0" delta). A failed
+    // write still broadcasts (after its retries), so a DB outage can delay
+    // the end screen but never hide it. A repeat notify() while the write is
+    // still in flight waits on the same promise instead of overtaking it.
+    let pending = pendingResultWrites.get(room.roomId);
+    if (!pending) {
       logger.info(`Game ended for room ${room.roomId} (mode=${room.mode})`);
-      // Nobody can act on this room through the socket layer anymore (every
-      // handler already copes with a missing room) - without this, every
-      // finished game's Room stays in the in-memory repository forever.
-      void persistGameResult(prisma, room)
+      pending = persistGameResult(prisma, room)
         .catch((err: unknown) => {
           logger.error(`Failed to persist game result for room ${room.roomId}: ${String(err)}`);
         })
-        .finally(() => repository.delete(room.roomId));
+        .finally(() => {
+          pendingResultWrites.delete(room.roomId);
+          // Nobody can act on this room through the socket layer anymore
+          // (every handler already copes with a missing room) - without
+          // this, every finished game's Room stays in the in-memory
+          // repository forever.
+          repository.delete(room.roomId);
+        });
+      pendingResultWrites.set(room.roomId, pending);
     }
+    void pending.then(() => emitRoomState(room));
   }
 
   function bindSocketToSeat(room: Room, playerId: string, socketId: string): void {
@@ -276,6 +333,7 @@ export function attachSocketServer(
 
     advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
     notify(room);
+    loadSeatProfiles(room);
   }
 
   const matchmaker = new QuickPlayMatchmaker(startQuickPlayRoom);
@@ -377,6 +435,7 @@ export function attachSocketServer(
         ack?.({ ok: true });
         advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
         notify(room);
+        loadSeatProfiles(room);
       } catch (err) {
         ack?.({ ok: false, error: err instanceof PrivateRoomError ? err.reason : 'unknown' });
       }
@@ -562,6 +621,53 @@ export function attachSocketServer(
           roomId: room.roomId,
           roomCode: room.roomCode,
         });
+        ack?.({ ok: true });
+      })();
+    });
+
+    // Live presence only arrives as friend:online/offline *changes*, so a
+    // client that connects after its friends did would never learn they're
+    // already online. This is the snapshot it asks for instead - a pull with
+    // an ack rather than a push on connect, so it can't race the client's
+    // listeners being attached.
+    socket.on(
+      'friend:presence',
+      (_payload: unknown, ack?: (res: { ok: boolean; onlineUserIds?: string[]; error?: string }) => void) => {
+        if (!enforceRateLimit(socket, 'friend:presence', ack)) return;
+        void (async () => {
+          try {
+            const friends = await listFriends(prisma, socket.data.playerId);
+            ack?.({ ok: true, onlineUserIds: friends.map((f) => f.userId).filter((id) => activeConnections.has(id)) });
+          } catch {
+            ack?.({ ok: false, error: 'unknown' });
+          }
+        })();
+      },
+    );
+
+    // The invitee turned a friend:invite down - tells the inviter, if they're
+    // still online. Accepting needs no counterpart: it's an ordinary
+    // privateroom:join, which the inviter already sees via privateroom:lobby.
+    socket.on('friend:invite:decline', (payload: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      if (!enforceRateLimit(socket, 'friend:invite:decline', ack)) return;
+      const parsed = parsePayload(friendInviteDeclinePayloadSchema, payload);
+      if (!parsed) {
+        ack?.({ ok: false, error: 'invalid-payload' });
+        return;
+      }
+      void (async () => {
+        const friends = await listFriends(prisma, socket.data.playerId);
+        if (!friends.some((f) => f.userId === parsed.fromUserId)) {
+          ack?.({ ok: false, error: 'not-friends' });
+          return;
+        }
+        const inviterSocketId = activeConnections.get(parsed.fromUserId);
+        if (inviterSocketId) {
+          io.to(inviterSocketId).emit('friend:invite:declined', {
+            byUserId: socket.data.playerId,
+            roomId: parsed.roomId,
+          });
+        }
         ack?.({ ok: true });
       })();
     });

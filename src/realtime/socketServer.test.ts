@@ -204,9 +204,9 @@ describe('socketServer integration (real socket.io-client)', () => {
         expect(aliceDisconnectedOnce).toBe(true);
 
         // Phase 4 integration: the finished ranked game should have been
-        // persisted. notify() fires the write without awaiting it (so the game
-        // loop never blocks on DB I/O), and the 4 participant rows are written
-        // in a sequential loop, so poll until all 4 have actually landed.
+        // persisted. notify() holds the gameOver broadcast until the write
+        // commits, so the rows should already be there; polling is kept as a
+        // harmless guard against timing differences.
         const participants = await waitForParticipants('quick-play', 4);
         expect(participants).toHaveLength(4);
       } finally {
@@ -603,6 +603,91 @@ describe('socketServer integration (real socket.io-client)', () => {
       });
 
       expect(ack).toEqual({ ok: false, error: 'friend-offline' });
+    } finally {
+      pool.closeAll();
+    }
+  });
+
+  it('answers friend:presence with only the friends who are online right now', async () => {
+    const pool = new SocketPool();
+    try {
+      const [alice, bob, carol] = await Promise.all([
+        createGuestSession(prisma, jwtSecrets),
+        createGuestSession(prisma, jwtSecrets),
+        createGuestSession(prisma, jwtSecrets),
+      ]);
+      for (const friend of [bob, carol]) {
+        await sendFriendRequest(prisma, alice.userId, friend.userId);
+        const [request] = await listIncomingRequests(prisma, friend.userId);
+        await respondToFriendRequest(prisma, friend.userId, request!.friendshipId, true);
+      }
+
+      // Bob connects first, so Alice never sees a friend:online for him.
+      const bobSocket = pool.connect(server.baseUrl, bob.tokens.accessToken);
+      await new Promise<void>((resolve) => bobSocket.on('connect', resolve));
+      const aliceSocket = pool.connect(server.baseUrl, alice.tokens.accessToken);
+      await new Promise<void>((resolve) => aliceSocket.on('connect', resolve));
+
+      const ack = await new Promise<{ ok: boolean; onlineUserIds?: string[] }>((resolve) => {
+        aliceSocket.emit('friend:presence', {}, resolve);
+      });
+
+      expect(ack).toEqual({ ok: true, onlineUserIds: [bob.userId] });
+    } finally {
+      pool.closeAll();
+    }
+  });
+
+  it('tells the inviter when a friend declines their invite', async () => {
+    const pool = new SocketPool();
+    try {
+      const [alice, bob] = await Promise.all([
+        createGuestSession(prisma, jwtSecrets),
+        createGuestSession(prisma, jwtSecrets),
+      ]);
+      await sendFriendRequest(prisma, alice.userId, bob.userId);
+      const [request] = await listIncomingRequests(prisma, bob.userId);
+      await respondToFriendRequest(prisma, bob.userId, request!.friendshipId, true);
+
+      const aliceSocket = pool.connect(server.baseUrl, alice.tokens.accessToken);
+      const bobSocket = pool.connect(server.baseUrl, bob.tokens.accessToken);
+      await Promise.all([
+        new Promise<void>((resolve) => aliceSocket.on('connect', resolve)),
+        new Promise<void>((resolve) => bobSocket.on('connect', resolve)),
+      ]);
+      const created = await new Promise<{ roomId: string }>((resolve) => {
+        aliceSocket.emit('privateroom:create', {}, resolve);
+      });
+
+      const declined = new Promise<{ byUserId: string; roomId: string }>((resolve) => {
+        aliceSocket.once('friend:invite:declined', resolve);
+      });
+      const ack = await new Promise<AckResponse>((resolve) => {
+        bobSocket.emit('friend:invite:decline', { fromUserId: alice.userId, roomId: created.roomId }, resolve);
+      });
+
+      expect(ack).toEqual({ ok: true });
+      expect(await declined).toEqual({ byUserId: bob.userId, roomId: created.roomId });
+    } finally {
+      pool.closeAll();
+    }
+  });
+
+  it('refuses friend:invite:decline from someone who is not a friend', async () => {
+    const pool = new SocketPool();
+    try {
+      const [alice, stranger] = await Promise.all([
+        createGuestSession(prisma, jwtSecrets),
+        createGuestSession(prisma, jwtSecrets),
+      ]);
+      const strangerSocket = pool.connect(server.baseUrl, stranger.tokens.accessToken);
+      await new Promise<void>((resolve) => strangerSocket.on('connect', resolve));
+
+      const ack = await new Promise<AckResponse>((resolve) => {
+        strangerSocket.emit('friend:invite:decline', { fromUserId: alice.userId, roomId: 'r1' }, resolve);
+      });
+
+      expect(ack).toEqual({ ok: false, error: 'not-friends' });
     } finally {
       pool.closeAll();
     }
