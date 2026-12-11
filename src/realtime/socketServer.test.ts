@@ -258,6 +258,47 @@ describe('socketServer integration (real socket.io-client)', () => {
     15_000,
   );
 
+  it('turns auto-play off on `autoplay:off` sent with no payload and no ack (as the app sends it)', async () => {
+    const pool = new SocketPool();
+    try {
+      const guests = await Promise.all(Array.from({ length: 4 }, () => createGuestSession(prisma, jwtSecrets)));
+      const sockets = guests.map((g) => pool.connect(server.baseUrl, g.tokens.accessToken));
+      const joined = await Promise.all(
+        sockets.map(
+          (socket) =>
+            // Joined, and the game's first room:state already in - so any
+            // later room:state can only come from the autoplay:off below
+            // (no turn timer fires and nobody plays during this test).
+            Promise.all([
+              new Promise<JoinedPayload>((resolve) => {
+                socket.once('room:joined', resolve);
+                socket.emit('quickplay:join');
+              }),
+              new Promise<void>((resolve) => socket.once('room:state', () => resolve())),
+            ]).then(([payload]) => payload),
+        ),
+      );
+      const room = server.realtime.repository.get(joined[0]!.roomId)!;
+      const seat = joined[0]!.seat;
+      room.seats[seat]!.autoPlay = true;
+
+      const off = new Promise<PlayerView>((resolve) => {
+        sockets[0]!.on('room:state', (view: PlayerView) => {
+          if (!view.autoPlay) resolve(view);
+        });
+      });
+      sockets[0]!.emit('autoplay:off');
+
+      expect((await off).autoPlay).toBe(false);
+      expect(room.seats[seat]!.autoPlay).toBe(false);
+    } finally {
+      pool.closeAll();
+      // All four seats go to bots on close and the game plays out; let its
+      // result persist before the next test resets the db.
+      await waitForParticipants('quick-play', 4);
+    }
+  });
+
   it(
     "excludes a muted player's chat messages only from the muter's own stream",
     async () => {

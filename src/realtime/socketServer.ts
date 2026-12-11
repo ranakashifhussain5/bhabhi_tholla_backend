@@ -486,7 +486,10 @@ export function attachSocketServer(
     socket.on('autoplay:off', (_payload: unknown, ack?: (res: { ok: boolean }) => void) => {
       const room = currentRoom(socket);
       const binding = room?.seats.find((s) => s.socketId === socket.id);
-      ack?.({ ok: room !== null && binding !== undefined && disableAutoPlay(room, binding.seat, notify) });
+      // Computed outside the ack call: `ack?.(...)` skips evaluating its
+      // arguments when there's no ack, and the app sends this without one.
+      const ok = room !== null && binding !== undefined && disableAutoPlay(room, binding.seat, notify);
+      ack?.({ ok });
     });
 
     socket.on('reclaim', (payload: unknown, ack?: (res: { ok: boolean }) => void) => {
