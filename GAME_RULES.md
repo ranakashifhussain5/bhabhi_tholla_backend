@@ -35,16 +35,17 @@ Note: a player with no spades and only Aces cannot happen in the first round. Th
 3. **No thulla** (everyone followed suit): all cards in the round are discarded. The player who played the highest card of the led suit starts the next round.
 4. **Thulla**: the round ends **immediately**. Players after the thulla player do not play in this round. The player who played the **highest card of the led suit** in this round picks up **all cards on the table** (including the thulla card) into their hand, and starts the next round.
 
-## 3a. Taking the next hand (instead of a thulla)
+## 3a. Taking the next hand
 
-- A player whose turn it is and who has **no card of the led suit** may, instead of playing a thulla, **take the whole hand of the next player** in turn order (the next seat clockwise that hasn't escaped).
+- On their turn, **every player except the round's leader** may **take the whole hand of the next player** in turn order (the next seat clockwise that hasn't escaped) - **whether or not they have a card of the led suit**. For the last player in the round, the next player is the leader.
 - Allowed in every round, including the first round (where the led suit is spades), in ranked and private games.
 - The taken cards stay **hidden**: everyone else only learns who took whose hand and how many cards.
 - The player whose hand was taken is left with no cards and **escapes immediately**, taking the next finishing position. They take no further part in the round.
 - The taker's turn continues: they now play a card from the combined hand under the normal rules - the led suit if they now have it, otherwise a thulla (first round: any card except an Ace).
 - Only **once per turn**.
-- Not available to the **last player in a round**: their next player is the round's starter, who has already played a card this round.
-- Bots (and auto-play) use it only when the next player has at most 2 cards.
+- Not available when only **two players** are left: the taker would be the only one still holding cards (the Bhabhi).
+- If the leader's hand was taken and the round ends in a thulla while the leader's card is the highest of the led suit, the pile goes to the highest led-suit card among players **still in the game**. In a clean round the lead passes to the next seat after the escaped leader.
+- Bots (and auto-play) use it only instead of a thulla, and only when the next player has at most 2 cards.
 
 ## 4. Finishing (escaping) and the Bhabhi
 

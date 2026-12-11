@@ -36,7 +36,11 @@ export function applyNormalRoundMove(
   ];
 
   if (isThulla) {
-    const ledSuitPlays = plays.filter((p) => p.card.suit === ledSuit);
+    // A seat that escaped mid-round (the leader, whose hand the last player
+    // took - section 3a) can't pick up: the highest led-suit card among
+    // players still in the game does. At least one always exists, since a
+    // take needs three players left and everyone before the thulla followed.
+    const ledSuitPlays = plays.filter((p) => p.card.suit === ledSuit && !state.escaped[p.seat]);
     const highestLedSuit = ledSuitPlays.reduce((best, p) => (p.card.rank > best.card.rank ? p : best));
 
     const resolved = resolveRound({

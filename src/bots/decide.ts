@@ -23,6 +23,9 @@ export const BOT_TAKE_HAND_MAX_CARDS = 2;
 export function shouldTakeHand(state: GameState, seat: number): boolean {
   const target = getTakeHandTarget(state, seat);
   if (target === null) return false;
+  // Only instead of a thulla: a bot that can follow suit just follows.
+  const ledSuit = state.round!.plays[0]!.card.suit;
+  if (state.players[seat]!.hand.some((c) => c.suit === ledSuit)) return false;
   return state.players[target]!.hand.length <= BOT_TAKE_HAND_MAX_CARDS;
 }
 

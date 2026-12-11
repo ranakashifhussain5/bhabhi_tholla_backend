@@ -2,16 +2,18 @@ import { IllegalMoveError } from './types.js';
 import type { GameEvent, GameState, HandTake, RoundState } from './types.js';
 
 /**
- * The "take the next hand" option (GAME_RULES.md section 3a): a player who
- * can't follow the led suit may, instead of playing a thulla, take the
- * whole hand of the next player in turn order. That player is left with no
- * cards and escapes on the spot; the taker then plays a card from the
+ * The "take the next hand" option (GAME_RULES.md section 3a): on their
+ * turn, any player except the round's leader may take the whole hand of
+ * the next player in turn order - whether or not they could follow suit.
+ * For the last player in the round the next player is the leader, who has
+ * already played their card. The player whose hand was taken is left with
+ * no cards and escapes on the spot; the taker then plays a card from the
  * combined hand as usual.
  *
  * Returns the seat whose hand can be taken, or null when the option isn't
- * open: not this seat's turn, nothing led yet, the seat can follow suit,
- * it already took a hand this turn, or the next seat has already played
- * this round (the taker acts last - the next seat is the round's leader).
+ * open: not this seat's turn, nothing led yet (the leader), it already took
+ * a hand this turn, the next seat has no cards, or only two players are
+ * left (taking would leave the taker alone holding cards - the Bhabhi).
  */
 export function getTakeHandTarget(state: GameState, seat: number): number | null {
   if (state.gameOver || state.round === null) return null;
@@ -19,17 +21,14 @@ export function getTakeHandTarget(state: GameState, seat: number): number | null
   if (round.turnOrder[round.nextToActIndex] !== seat) return null;
   if (round.plays.length === 0) return null;
   if (round.handTake?.atPlay === round.plays.length) return null;
+  if (state.escaped.filter((e) => !e).length <= 2) return null;
 
-  const ledSuit = round.plays[0]!.card.suit;
-  const hand = state.players[seat]?.hand ?? [];
-  if (hand.some((c) => c.suit === ledSuit)) return null;
-
-  const target = round.turnOrder[round.nextToActIndex + 1];
-  if (target === undefined) return null;
+  const order = round.turnOrder;
+  const target = order[(round.nextToActIndex + 1) % order.length];
+  if (target === undefined || target === seat) return null;
   if ((state.players[target]?.hand.length ?? 0) === 0) return null;
   return target;
 }
-
 export function applyTakeHand(state: GameState, seat: number): { state: GameState; events: GameEvent[] } {
   const target = getTakeHandTarget(state, seat);
   if (target === null) {
@@ -70,12 +69,14 @@ export function applyTakeHand(state: GameState, seat: number): { state: GameStat
     };
   }
 
-  // The target hadn't played yet this round (getTakeHandTarget guarantees
-  // it), so dropping it from the turn order leaves nextToActIndex - still
-  // the taker - pointing at the same seat.
+  // A target still to play this round sits after the taker, so dropping it
+  // from the turn order leaves nextToActIndex - still the taker - pointing
+  // at the same seat. A target that already played (the leader, taken by
+  // the last player) stays in the order: its card is part of this round.
+  const targetPlayed = round.plays.some((p) => p.seat === target);
   const nextRound: RoundState = {
     ...round,
-    turnOrder: round.turnOrder.filter((s) => s !== target),
+    turnOrder: targetPlayed ? round.turnOrder : round.turnOrder.filter((s) => s !== target),
     handTake,
   };
   return {

@@ -23,16 +23,26 @@ function midRound() {
 }
 
 describe('getTakeHandTarget', () => {
-  it('offers the next seat in turn order when the player cannot follow suit', () => {
+  it('offers the next seat in turn order', () => {
     expect(getTakeHandTarget(midRound(), 1)).toBe(2);
   });
 
-  it('is closed when the player can follow suit', () => {
-    const state = midRound();
+  it('is open even when the player can follow suit', () => {
+    const state = makeGame({
+      hands: [
+        [card('C', 2)],
+        [card('H', 5), card('D', 6)],
+        [card('H', 4), card('D', 9)],
+        [card('C', 7)],
+      ],
+      round: {
+        phase: 'normal-round',
+        turnOrder: [0, 1, 2, 3],
+        nextToActIndex: 1,
+        plays: [{ seat: 0, card: card('H', 9) }],
+      },
+    });
     expect(getTakeHandTarget(state, 1)).toBe(2);
-    const followed = applyMove(applyTakeHand(state, 1).state, 1, card('H', 4)).state;
-    // Seat 3 now holds a heart, so no take for it.
-    expect(getTakeHandTarget(followed, 3)).toBeNull();
   });
 
   it('is closed when nothing has been led yet', () => {
@@ -47,7 +57,7 @@ describe('getTakeHandTarget', () => {
     expect(getTakeHandTarget(midRound(), 2)).toBeNull();
   });
 
-  it('is closed for the last player in the round (the next seat is the leader, who already played)', () => {
+  it('offers the last player in the round the leader\'s hand (the next seat around)', () => {
     const state = makeGame({
       hands: [[card('C', 2)], [card('H', 3)], [card('S', 5), card('D', 6)]],
       round: {
@@ -60,7 +70,21 @@ describe('getTakeHandTarget', () => {
         ],
       },
     });
-    expect(getTakeHandTarget(state, 2)).toBeNull();
+    expect(getTakeHandTarget(state, 2)).toBe(0);
+  });
+
+  it('is closed when only two players are left (taking would make the taker the Bhabhi)', () => {
+    const state = makeGame({
+      hands: [[card('C', 2)], [card('H', 3)], []],
+      escaped: [false, false, true],
+      round: {
+        phase: 'normal-round',
+        turnOrder: [0, 1],
+        nextToActIndex: 1,
+        plays: [{ seat: 0, card: card('H', 9) }],
+      },
+    });
+    expect(getTakeHandTarget(state, 1)).toBeNull();
   });
 
   it('works in the first round too, for a player with no spades', () => {
@@ -132,5 +156,55 @@ describe('applyTakeHand', () => {
     expect(after.players[0]!.hand).toHaveLength(4);
     expect(after.finishOrder).toEqual([{ seat: 2, position: 1 }]);
     expect(after.escaped).toEqual([false, false, true, false]);
+  });
+});
+
+describe('the last player takes the leader\'s hand', () => {
+  /** Seat 0 led H9, seats 1 and 2 followed; seat 3 (last) to act. */
+  function lastToAct(seat3Hand = [card('S', 5), card('D', 6)]) {
+    return makeGame({
+      hands: [
+        [card('C', 2), card('C', 3)],
+        [card('D', 4)],
+        [card('C', 9)],
+        seat3Hand,
+      ],
+      round: {
+        phase: 'normal-round',
+        turnOrder: [0, 1, 2, 3],
+        nextToActIndex: 3,
+        plays: [
+          { seat: 0, card: card('H', 9) },
+          { seat: 1, card: card('H', 4) },
+          { seat: 2, card: card('H', 7) },
+        ],
+      },
+    });
+  }
+
+  it('the leader escapes; the turn order keeps it, since its card is in this round', () => {
+    const { state } = applyTakeHand(lastToAct(), 3);
+    expect(state.escaped[0]).toBe(true);
+    expect(state.players[3]!.hand).toHaveLength(4);
+    expect(state.round!.turnOrder).toEqual([0, 1, 2, 3]);
+    expect(state.round!.turnOrder[state.round!.nextToActIndex]).toBe(3);
+  });
+
+  it('on a thulla the pile goes to the highest heart still in the game, not the escaped leader', () => {
+    const taken = applyTakeHand(lastToAct(), 3).state;
+    const { state: after } = applyMove(taken, 3, card('S', 5));
+    // H9 (seat 0) is highest but escaped; H7 (seat 2) picks up 4 cards.
+    expect(after.players[2]!.hand).toHaveLength(5);
+    expect(after.players[0]!.hand).toEqual([]);
+    expect(after.finishOrder).toEqual([{ seat: 0, position: 1 }]);
+    expect(after.round!.turnOrder[0]).toBe(2);
+  });
+
+  it('a clean round led by the escaped leader passes the lead to the next seat', () => {
+    const taken = applyTakeHand(lastToAct([card('H', 2), card('D', 6)]), 3).state;
+    const { state: after } = applyMove(taken, 3, card('H', 2));
+    // H9 was highest, but seat 0 is out: the next seat on starts.
+    expect(after.round!.turnOrder[0]).toBe(1);
+    expect(after.escaped[0]).toBe(true);
   });
 });

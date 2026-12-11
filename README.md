@@ -224,7 +224,7 @@ responds with at least `{ ok: boolean, error?: string }`.
 | `privateroom:start` | - | Host only, needs 3-6 players. Ack: `{ ok, error? }` |
 | `play-card` | `{ card: { suit: "S"\|"H"\|"D"\|"C", rank: 2-14 } }` | Ack: `{ ok, error? }` - rejected moves include the engine's reason (`not-your-turn`, `card-not-in-hand`, `card-does-not-follow-rules`, etc.) |
 | `reclaim` | `{ roomId }` | Takes control back from the bot after a disconnect |
-| `take-hand` | - | Instead of a thulla, take the next player's whole hand (GAME_RULES.md section 3a) - only when `room:state.takeHandFrom` is set. Your turn continues: play a card next. Ack: `{ ok, error? }` (`cannot-take-hand`, `not-your-turn`, ...) |
+| `take-hand` | - | Take the next player's whole hand on your turn, whether or not you can follow suit (GAME_RULES.md section 3a) - only when `room:state.takeHandFrom` is set. Your turn continues: play a card next. Ack: `{ ok, error? }` (`cannot-take-hand`, `not-your-turn`, ...) |
 | `quit` | - | Deliberate exit from a ranked game - applies the quit penalty instead of normal scoring, and cannot be reclaimed |
 | `autoplay:off` | - | "Play myself": stops the bot playing your turns after a turn timeout (`room:state.autoPlay`). Playing a card yourself also turns it off. Ack: `{ ok }` - `false` if auto-play wasn't on |
 | `chat:send` | `{ text }` | Free text (filtered) or one of the fixed quick phrases (unfiltered) |
