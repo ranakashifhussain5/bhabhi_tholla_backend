@@ -13,6 +13,13 @@ export interface SeatBinding {
   socketId: string | null;
   /** Set by a deliberate quit (section 7), never by a network disconnect. Blocks reclaiming the seat and is Phase 4's signal to apply the quit penalty instead of normal position scoring. */
   quitVoluntarily: boolean;
+  /**
+   * The player is still connected, but the bot plays their turns for them:
+   * set when their turn timer runs out (section 6), cleared when they take
+   * control back (`autoplay:off`, playing a card themselves, or `reclaim`).
+   * Unlike `isBot`, the seat keeps receiving room:state - they're watching.
+   */
+  autoPlay: boolean;
   /** Name shown at the table: the player's profile name (filled in by `loadSeatProfiles` once the DB answers), or a bot persona's. Kept when a bot takes over a human's seat, so the seat doesn't change identity mid-game. */
   name: string | null;
   /** Built-in avatar preset id (mutually exclusive with avatarUrl, like the User row). */
@@ -93,6 +100,7 @@ export function startGame(room: Room, playerIds: ReadonlyArray<string | null>): 
       connected: playerId !== null,
       socketId: null,
       quitVoluntarily: false,
+      autoPlay: false,
       name: persona?.name ?? null,
       avatarPresetId: persona?.avatarPresetId ?? null,
       avatarUrl: null,

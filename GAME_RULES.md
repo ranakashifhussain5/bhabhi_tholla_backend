@@ -35,6 +35,17 @@ Note: a player with no spades and only Aces cannot happen in the first round. Th
 3. **No thulla** (everyone followed suit): all cards in the round are discarded. The player who played the highest card of the led suit starts the next round.
 4. **Thulla**: the round ends **immediately**. Players after the thulla player do not play in this round. The player who played the **highest card of the led suit** in this round picks up **all cards on the table** (including the thulla card) into their hand, and starts the next round.
 
+## 3a. Taking the next hand (instead of a thulla)
+
+- A player whose turn it is and who has **no card of the led suit** may, instead of playing a thulla, **take the whole hand of the next player** in turn order (the next seat clockwise that hasn't escaped).
+- Allowed in every round, including the first round (where the led suit is spades), in ranked and private games.
+- The taken cards stay **hidden**: everyone else only learns who took whose hand and how many cards.
+- The player whose hand was taken is left with no cards and **escapes immediately**, taking the next finishing position. They take no further part in the round.
+- The taker's turn continues: they now play a card from the combined hand under the normal rules - the led suit if they now have it, otherwise a thulla (first round: any card except an Ace).
+- Only **once per turn**.
+- Not available to the **last player in a round**: their next player is the round's starter, who has already played a card this round.
+- Bots (and auto-play) use it only when the next player has at most 2 cards.
+
 ## 4. Finishing (escaping) and the Bhabhi
 
 - A player whose hand becomes empty has **escaped** and takes no further turns.
@@ -52,8 +63,9 @@ Note: a player with no spades and only Aces cannot happen in the first round. Th
 
 ## 6. Turn timer
 
-- Each turn lasts **15 seconds**.
-- If the timer runs out, the server plays for the player using the bot logic (section 9).
+- Each turn lasts **30 seconds**. Halfway through (15 seconds) the app highlights a suggested card.
+- If the timer runs out, the server plays for the player using the bot logic (section 9) - and **keeps playing their turns** from then on (auto-play), so an away player doesn't stall the table for 30 seconds every turn.
+- While auto-play is on, the app shows a **"Play myself"** option. Tapping it (or playing a card by hand) gives control back; the next turn is a normal timed turn again.
 
 ## 7. Disconnects, leaving and resuming
 

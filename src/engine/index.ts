@@ -1,6 +1,7 @@
 export { createGame, dealHands, MIN_PLAYERS, MAX_PLAYERS } from './deal.js';
 export { applyMove, getLegalMoves } from './validate.js';
 export type { MoveResult } from './validate.js';
+export { applyTakeHand, getTakeHandTarget } from './takeHand.js';
 export { createDeck, shuffle } from './deck.js';
 export {
   ACE,
@@ -13,6 +14,7 @@ export type {
   FirstRoundState,
   GameEvent,
   GameState,
+  HandTake,
   NormalRoundState,
   PlayedCard,
   PlayerState,

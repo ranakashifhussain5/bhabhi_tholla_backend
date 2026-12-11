@@ -23,11 +23,25 @@ export interface PlayedCard {
   card: Card;
 }
 
+/**
+ * The latest "take the next hand" this round (section 3a): `seat` took
+ * `count` cards from `fromSeat`, while `atPlay` cards were on the table.
+ * `atPlay` stops a second take in the same turn - once the taker plays,
+ * plays.length moves past it.
+ */
+export interface HandTake {
+  seat: number;
+  fromSeat: number;
+  count: number;
+  atPlay: number;
+}
+
 export interface FirstRoundState {
   phase: 'first-round';
   turnOrder: number[];
   nextToActIndex: number;
   plays: PlayedCard[];
+  handTake?: HandTake;
 }
 
 export interface NormalRoundState {
@@ -35,6 +49,7 @@ export interface NormalRoundState {
   turnOrder: number[];
   nextToActIndex: number;
   plays: PlayedCard[];
+  handTake?: HandTake;
 }
 
 export type RoundState = FirstRoundState | NormalRoundState;
@@ -57,6 +72,7 @@ export type GameEvent =
   | { type: 'card-played'; seat: number; card: Card; ledSuit: Suit | null; thulla: boolean }
   | { type: 'round-discarded'; cards: Card[]; nextStarter: number }
   | { type: 'round-picked-up'; seat: number; cards: Card[]; nextStarter: number }
+  | { type: 'hand-taken'; seat: number; fromSeat: number; count: number; ledSuit: Suit }
   | { type: 'player-escaped'; seat: number; position: number }
   | { type: 'game-over'; finishOrder: FinishResult[] };
 

@@ -24,12 +24,12 @@ describe('TurnTimerManager', () => {
     expect(onTimeout).toHaveBeenCalledTimes(1);
   });
 
-  it('defaults to a 15 second timeout', () => {
+  it('defaults to a 30 second timeout', () => {
     const timers = new TurnTimerManager();
     const onTimeout = vi.fn();
 
     timers.start('room-1', onTimeout);
-    vi.advanceTimersByTime(14_999);
+    vi.advanceTimersByTime(29_999);
     expect(onTimeout).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onTimeout).toHaveBeenCalledTimes(1);

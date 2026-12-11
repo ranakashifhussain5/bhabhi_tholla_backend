@@ -1,4 +1,4 @@
-export const DEFAULT_TURN_TIMEOUT_MS = 15_000;
+export const DEFAULT_TURN_TIMEOUT_MS = 30_000;
 
 /**
  * Tracks at most one pending turn timeout per room. Each turn lasts

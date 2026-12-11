@@ -2,12 +2,29 @@ import {
   applyMove,
   createDeck,
   getLegalMoves,
+  getTakeHandTarget,
   shuffle,
 } from '../engine/index.js';
 import type { Card, GameState, NormalRoundState, PlayerState, Suit } from '../engine/index.js';
 import type { BotKnowledge } from './knowledge.js';
 
 const LEAD_ROLLOUT_SAMPLES = 15;
+
+/** A bot only takes a hand this small (section 3a) - see shouldTakeHand. */
+export const BOT_TAKE_HAND_MAX_CARDS = 2;
+
+/**
+ * Whether a bot (or an auto-played seat) should take the next player's hand
+ * instead of playing a thulla. Taking grows the bot's own hand and lets
+ * that player escape, so it's rarely worth it: only when the hand is tiny
+ * (the player was about to escape anyway, so the cost is a card or two).
+ * Uses only public information (card counts), never the hidden hand.
+ */
+export function shouldTakeHand(state: GameState, seat: number): boolean {
+  const target = getTakeHandTarget(state, seat);
+  if (target === null) return false;
+  return state.players[target]!.hand.length <= BOT_TAKE_HAND_MAX_CARDS;
+}
 
 export function decideMove(state: GameState, seat: number, knowledge: BotKnowledge): Card {
   const legalMoves = getLegalMoves(state, seat);

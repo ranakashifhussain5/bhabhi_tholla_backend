@@ -1,6 +1,6 @@
-import { IllegalMoveError, applyMove } from '../engine/index.js';
+import { IllegalMoveError, applyMove, applyTakeHand } from '../engine/index.js';
 import type { Card, GameEvent } from '../engine/index.js';
-import { decideMove, recordEvents } from '../bots/index.js';
+import { decideMove, recordEvents, shouldTakeHand } from '../bots/index.js';
 import { findSeatByPlayerId, findSeatBySocketId } from './room.js';
 import type { Room, SeatBinding } from './room.js';
 import type { TurnTimerManager } from './turnTimer.js';
@@ -133,10 +133,52 @@ function applyBotMove(
   roundResolveDelayMs: number,
 ): void {
   const { state, knowledge } = requireState(room);
+  if (shouldTakeHand(state, seat)) {
+    // The take is its own visible step; advance() then paces the card the
+    // bot plays from its new hand like any other bot turn (a second take
+    // that same turn isn't allowed, so it can't loop).
+    commitTakeHand(room, seat, notify);
+    advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
+    return;
+  }
   const move = decideMove(state, seat, knowledge);
   applyMoveAndSchedule(room, seat, move, notify, roundResolveDelayMs, () =>
     advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs),
   );
+}
+
+function commitTakeHand(room: Room, seat: number, notify: RoomListener): void {
+  const { state, knowledge } = requireState(room);
+  const result = applyTakeHand(state, seat);
+  room.state = result.state;
+  room.knowledge = recordEvents(knowledge, result.events);
+  notify(room);
+}
+
+/**
+ * A real player takes the next player's hand instead of playing a thulla
+ * (section 3a). Their turn carries on - they still play a card from the
+ * combined hand - so the turn timer restarts for that. Throws
+ * IllegalMoveError when the option isn't open.
+ */
+export function applyHumanTakeHand(
+  room: Room,
+  timers: TurnTimerManager,
+  seat: number,
+  notify: RoomListener,
+  botMoveDelayMs: number = DEFAULT_BOT_MOVE_DELAY_MS,
+  roundResolveDelayMs: number = DEFAULT_ROUND_RESOLVE_DELAY_MS,
+): void {
+  if (room.resolvingRound) {
+    throw new IllegalMoveError('round-resolving');
+  }
+  // Validate first, like applyHumanMove: a rejected take leaves the timer alone.
+  applyTakeHand(requireState(room).state, seat);
+  timers.clear(room.roomId);
+  const binding = room.seats[seat];
+  if (binding) binding.autoPlay = false;
+  commitTakeHand(room, seat, notify);
+  advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
 }
 
 /**
@@ -170,15 +212,30 @@ export function advance(
   const seat = round.turnOrder[round.nextToActIndex]!;
   const binding = room.seats[seat]!;
 
-  if (!binding.isBot) {
-    timers.start(room.roomId, () => applyBotMove(room, timers, seat, notify, botMoveDelayMs, roundResolveDelayMs));
+  if (!binding.isBot && !binding.autoPlay) {
+    timers.start(room.roomId, () => {
+      // Timed out (section 6): the bot plays this turn and keeps playing
+      // the seat's turns until the player takes control back.
+      binding.autoPlay = true;
+      applyBotMove(room, timers, seat, notify, botMoveDelayMs, roundResolveDelayMs);
+    });
     return;
   }
 
+  const scheduledFor = room.state;
   const playBotTurn = (): void => {
     // Defensive: another path (e.g. a deliberate quit elsewhere) may have
     // ended or removed the game while this delay was pending.
     if (room.state === null || room.state.gameOver) return;
+    // Someone already moved for this turn during the delay (the player
+    // took over and played a card, or a disconnect played it at once) -
+    // playing again would act on a turn that is no longer this seat's.
+    if (room.state !== scheduledFor) return;
+    // The player took control back during the delay: their turn now, timed.
+    if (!binding.isBot && !binding.autoPlay) {
+      advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
+      return;
+    }
     applyBotMove(room, timers, seat, notify, botMoveDelayMs, roundResolveDelayMs);
   };
 
@@ -210,10 +267,34 @@ export function applyHumanMove(
   if (room.resolvingRound) {
     throw new IllegalMoveError('round-resolving');
   }
+  // Validate before touching anything (applyMove is pure and throws
+  // IllegalMoveError): a rejected move - another seat tapping out of
+  // turn, an illegal card - must not cancel the current turn's timer.
+  applyMove(requireState(room).state, seat, card);
   timers.clear(room.roomId);
+  // Playing a card by hand is taking control back from auto-play - set
+  // before the move so its own broadcast already shows auto-play off.
+  const binding = room.seats[seat];
+  if (binding) binding.autoPlay = false;
   applyMoveAndSchedule(room, seat, card, notify, roundResolveDelayMs, () =>
     advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs),
   );
+}
+
+/**
+ * The player turns auto-play off ("play myself"). If the bot's move for
+ * their current turn is still pending, that pending move hands the turn
+ * back instead (see `advance`), starting a fresh turn timer. Returns false
+ * if auto-play wasn't on.
+ */
+export function disableAutoPlay(room: Room, seat: number, notify: RoomListener): boolean {
+  const binding = room.seats[seat];
+  if (!binding || !binding.autoPlay) return false;
+  binding.autoPlay = false;
+  // Mid-resolution, room.state is still the pre-move state (the table
+  // shows a preview); the commit's own broadcast will carry the change.
+  if (room.state !== null && !room.resolvingRound) notify(room);
+  return true;
 }
 
 /** A network drop: the seat is taken over by the bot immediately, but can be reclaimed later (section 7). */
@@ -288,6 +369,7 @@ export function reclaimSeat(room: Room, playerId: string, socketId: string): Sea
   if (room.state === null || room.state.gameOver) return null;
 
   binding.isBot = false;
+  binding.autoPlay = false;
   binding.connected = true;
   binding.socketId = socketId;
   return binding;

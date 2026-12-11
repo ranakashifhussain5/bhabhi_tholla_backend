@@ -224,7 +224,9 @@ responds with at least `{ ok: boolean, error?: string }`.
 | `privateroom:start` | - | Host only, needs 3-6 players. Ack: `{ ok, error? }` |
 | `play-card` | `{ card: { suit: "S"\|"H"\|"D"\|"C", rank: 2-14 } }` | Ack: `{ ok, error? }` - rejected moves include the engine's reason (`not-your-turn`, `card-not-in-hand`, `card-does-not-follow-rules`, etc.) |
 | `reclaim` | `{ roomId }` | Takes control back from the bot after a disconnect |
+| `take-hand` | - | Instead of a thulla, take the next player's whole hand (GAME_RULES.md section 3a) - only when `room:state.takeHandFrom` is set. Your turn continues: play a card next. Ack: `{ ok, error? }` (`cannot-take-hand`, `not-your-turn`, ...) |
 | `quit` | - | Deliberate exit from a ranked game - applies the quit penalty instead of normal scoring, and cannot be reclaimed |
+| `autoplay:off` | - | "Play myself": stops the bot playing your turns after a turn timeout (`room:state.autoPlay`). Playing a card yourself also turns it off. Ack: `{ ok }` - `false` if auto-play wasn't on |
 | `chat:send` | `{ text }` | Free text (filtered) or one of the fixed quick phrases (unfiltered) |
 | `chat:mute` | `{ mutedPlayerId }` | Persists across reconnects |
 | `chat:unmute` | `{ mutedPlayerId }` | |
@@ -236,7 +238,7 @@ responds with at least `{ ok: boolean, error?: string }`.
 | Event | Payload |
 | --- | --- |
 | `room:joined` | `{ roomId, seat }` - sent once when a quick-play match is found |
-| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver`, and per seat `name`/`avatarPresetId`/`avatarUrl` plus `username` (the unique handle for `POST /friends/request`; `null` for bots) - **never contains another player's hand** |
+| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver`, `autoPlay` (the bot is playing your turns after a 30s timeout, until `autoplay:off`), `takeHandFrom` (on your turn: the seat whose hand you may take, else `null`), `round.handTake` (`{ seat, fromSeat, count }` - the latest hand taken this round, never the cards), and per seat `name`/`avatarPresetId`/`avatarUrl` plus `username` (the unique handle for `POST /friends/request`; `null` for bots) - **never contains another player's hand** |
 | `privateroom:lobby` | `{ pendingPlayerIds }` - broadcast to a private room's lobby as players join |
 | `chat:message` | `{ seat, text, sentAt }` - never sent to a socket that has muted the sender |
 | `session:kicked` | `{ reason: "signed-in-elsewhere" }` - sent to a connection right before the server disconnects it because the same account connected again elsewhere |

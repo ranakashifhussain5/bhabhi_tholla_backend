@@ -6,6 +6,8 @@ export { DEFAULT_TURN_TIMEOUT_MS, TurnTimerManager } from './turnTimer.js';
 export {
   advance,
   applyHumanMove,
+  applyHumanTakeHand,
+  disableAutoPlay,
   handleDisconnect,
   handleQuit,
   reclaimSeat,

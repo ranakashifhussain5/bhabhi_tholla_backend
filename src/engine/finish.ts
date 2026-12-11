@@ -44,7 +44,9 @@ export function resolveRound(input: ResolveRoundInput): ResolveRoundResult {
   const finishedThisRound = [...plays].sort((a, b) => a.card.rank - b.card.rank);
 
   for (const { seat } of finishedThisRound) {
-    if (players[seat]!.hand.length !== 0) continue;
+    // Already escaped mid-round (their hand was taken, section 3a) - never
+    // award a second finish position.
+    if (escaped[seat] || players[seat]!.hand.length !== 0) continue;
     escaped[seat] = true;
     const position = finishOrder.length + 1;
     finishOrder.push({ seat, position });

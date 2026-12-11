@@ -1,4 +1,4 @@
-import { getLegalMoves } from '../engine/index.js';
+import { getLegalMoves, getTakeHandTarget } from '../engine/index.js';
 import type { Card, FinishResult, PlayedCard } from '../engine/index.js';
 import type { Room } from './room.js';
 
@@ -20,6 +20,8 @@ export interface RoundView {
   turnOrder: number[];
   nextToActIndex: number;
   plays: PlayedCard[];
+  /** The latest "take the next hand" this round (section 3a): `seat` took `count` cards from `fromSeat`. Never the cards themselves. */
+  handTake: { seat: number; fromSeat: number; count: number } | null;
 }
 
 export interface PlayerView {
@@ -45,6 +47,10 @@ export interface PlayerView {
    * counts drop a step early and miss the transition entirely.
    */
   resolving: boolean;
+  /** True while the bot is playing the viewer's own turns after a timeout (see SeatBinding.autoPlay); the client offers a "play myself" control. */
+  autoPlay: boolean;
+  /** Set on the viewer's turn when they may take this seat's whole hand instead of playing a thulla (section 3a, `take-hand`); null otherwise. */
+  takeHandFrom: number | null;
 }
 
 /**
@@ -88,6 +94,13 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
           turnOrder: [...state.round.turnOrder],
           nextToActIndex: state.round.nextToActIndex,
           plays: [...state.round.plays],
+          handTake: state.round.handTake
+            ? {
+                seat: state.round.handTake.seat,
+                fromSeat: state.round.handTake.fromSeat,
+                count: state.round.handTake.count,
+              }
+            : null,
         }
       : null,
     finishOrder: state.finishOrder,
@@ -95,5 +108,7 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
     yourTurn,
     legalMoves: yourTurn ? getLegalMoves(state, viewerSeat) : [],
     resolving: room.resolvingRound,
+    autoPlay: room.seats[viewerSeat]!.autoPlay,
+    takeHandFrom: yourTurn && !room.resolvingRound ? getTakeHandTarget(state, viewerSeat) : null,
   };
 }
