@@ -16,6 +16,10 @@ export interface FriendListEntry {
   friendshipId: string;
   userId: string;
   username: string | null;
+  /** The friend's built-in avatar, when they picked one (see profile/avatarPresets.ts). */
+  avatarPresetId: number | null;
+  /** The friend's uploaded photo URL, when they uploaded one. */
+  avatarUrl: string | null;
 }
 
 /** A friend request is blocked if the recipient has already muted or reported the sender - reuses the chat moderation data instead of a second block-list. */
@@ -145,6 +149,12 @@ export async function listFriends(prisma: PrismaClient, userId: string): Promise
 
   return friendships.map((f) => {
     const other = f.requesterId === userId ? f.recipient : f.requester;
-    return { friendshipId: f.id, userId: other.id, username: other.username };
+    return {
+      friendshipId: f.id,
+      userId: other.id,
+      username: other.username,
+      avatarPresetId: other.avatarPresetId,
+      avatarUrl: other.avatarUrl,
+    };
   });
 }
