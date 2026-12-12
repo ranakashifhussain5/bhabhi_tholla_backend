@@ -1,6 +1,5 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
-import { displayNameOf } from '../profile/displayName.js';
 import { FriendError } from './errors.js';
 
 // Bounds spam-adding and keeps the friends-list query cheap.
@@ -9,20 +8,16 @@ export const MAX_FRIENDS = 200;
 export interface PendingFriendRequest {
   friendshipId: string;
   fromUserId: string;
-  /** The requester's 10-digit public player number. */
-  fromPublicId: string;
-  /** The requester's display name. */
-  fromName: string;
+  fromUsername: string | null;
   createdAt: Date;
 }
 
 export interface FriendListEntry {
   friendshipId: string;
   userId: string;
-  /** The friend's 10-digit public player number. */
-  publicId: string;
-  /** The friend's display name (what their own profile shows). */
-  name: string;
+  username: string | null;
+  /** The friend's display name (what their own profile shows), if they set one. */
+  name: string | null;
   /** The friend's built-in avatar, when they picked one (see profile/avatarPresets.ts). */
   avatarPresetId: number | null;
   /** The friend's uploaded photo URL, when they uploaded one. */
@@ -115,8 +110,7 @@ export async function listIncomingRequests(prisma: PrismaClient, userId: string)
   return requests.map((r) => ({
     friendshipId: r.id,
     fromUserId: r.requesterId,
-    fromPublicId: r.requester.publicId,
-    fromName: displayNameOf(r.requester),
+    fromUsername: r.requester.username,
     createdAt: r.createdAt,
   }));
 }
@@ -160,8 +154,8 @@ export async function listFriends(prisma: PrismaClient, userId: string): Promise
     return {
       friendshipId: f.id,
       userId: other.id,
-      publicId: other.publicId,
-      name: displayNameOf(other),
+      username: other.username,
+      name: other.name,
       avatarPresetId: other.avatarPresetId,
       avatarUrl: other.avatarUrl,
     };
