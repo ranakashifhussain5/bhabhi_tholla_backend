@@ -84,6 +84,31 @@ describe('QuickPlayMatchmaker', () => {
     ]);
   });
 
+  it('lets a queued player leave before their table starts', () => {
+    const startRoom = vi.fn();
+    const matchmaker = new QuickPlayMatchmaker(startRoom, { seatsNeeded: 4, waitMs: 1000 });
+
+    matchmaker.join('a', 'sa');
+    matchmaker.join('b', 'sb');
+    expect(matchmaker.leave('a')).toBe(true);
+    expect(matchmaker.queueLength()).toBe(1);
+
+    vi.advanceTimersByTime(1000);
+    expect(startRoom).toHaveBeenCalledWith([{ playerId: 'b', socketId: 'sb' }, null, null, null]);
+  });
+
+  it('a lone player leaving cancels the bot-fill timer', () => {
+    const startRoom = vi.fn();
+    const matchmaker = new QuickPlayMatchmaker(startRoom, { seatsNeeded: 4, waitMs: 1000 });
+
+    matchmaker.join('a', 'sa');
+    expect(matchmaker.leave('a')).toBe(true);
+    vi.advanceTimersByTime(5000);
+
+    expect(startRoom).not.toHaveBeenCalled();
+    expect(matchmaker.leave('a')).toBe(false);
+  });
+
   it('starts a fresh wait window for the next table after one fills', () => {
     const startRoom = vi.fn();
     const matchmaker = new QuickPlayMatchmaker(startRoom, { seatsNeeded: 2, waitMs: 1000 });

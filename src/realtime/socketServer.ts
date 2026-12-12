@@ -447,6 +447,10 @@ export function attachSocketServer(
       matchmaker.join(socket.data.playerId, socket.id);
     });
 
+    socket.on('quickplay:leave', (_payload: unknown, ack?: (res: { ok: true; left: boolean }) => void) => {
+      ack?.({ ok: true, left: matchmaker.leave(socket.data.playerId) });
+    });
+
     socket.on(
       'privateroom:create',
       (_payload: unknown, ack?: (res: { roomId: string; roomCode: string; joinLink: string }) => void) => {

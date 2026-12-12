@@ -39,6 +39,19 @@ export class QuickPlayMatchmaker {
     this.waitTimer ??= setTimeout(() => this.fillWithBots(), this.waitMs);
   }
 
+  /**
+   * Takes a player out of the queue before their table starts (they tapped
+   * Cancel). Returns false when they weren't queued - most often because
+   * their table already started, so the client should expect room:joined.
+   */
+  leave(playerId: string): boolean {
+    const index = this.queue.findIndex((entry) => entry.playerId === playerId);
+    if (index === -1) return false;
+    this.queue.splice(index, 1);
+    if (this.queue.length === 0) this.clearWaitTimer();
+    return true;
+  }
+
   queueLength(): number {
     return this.queue.length;
   }
