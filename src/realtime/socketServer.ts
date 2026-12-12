@@ -93,6 +93,8 @@ export interface AttachSocketServerOptions {
   staleRoomSweepIntervalMs?: number;
   /** Overrides how old an unstarted private room has to be before the sweep evicts it - mainly for tests. */
   staleRoomMaxAgeMs?: number;
+  /** Overrides how long a dropped connection waits before friends are told it went offline - mainly for tests. */
+  presenceOfflineGraceMs?: number;
   /** Wires this socket server's live connections into a shared presence hub, so REST friend routes can push realtime events - see presence.ts. */
   presence?: PresenceHub;
 }
@@ -133,6 +135,11 @@ export function attachSocketServer(
 ): RealtimeServer {
   const io = new SocketIOServer<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>(httpServer, {
     cors: { origin: '*' },
+    // Defaults are 25s + 20s, so a phone that lost signal or was killed
+    // stayed "online" to its friends for up to 45s. 10s + 10s notices a dead
+    // socket in about 20s, and the client also reconnects sooner.
+    pingInterval: 10_000,
+    pingTimeout: 10_000,
   });
   const repository: RoomRepository = new InMemoryRoomRepository();
   const timers = new TurnTimerManager(
@@ -142,6 +149,17 @@ export function attachSocketServer(
   const activeConnections = new Map<string, string>();
   /** Connected users whose app said it went to the background (`app:state`). Their socket stays up but the app shows nothing, so they get a push too. */
   const backgroundUsers = new Set<string>();
+  /**
+   * Users whose socket just dropped, waiting out the offline grace period
+   * before friends hear `friend:offline`. A mobile network blip or a
+   * resume-from-background reconnect replaces the socket within a few
+   * seconds - without this, friends saw such a player flicker offline and
+   * back online in the middle of a game.
+   */
+  const pendingOffline = new Map<string, NodeJS.Timeout>();
+  const presenceOfflineGraceMs = options.presenceOfflineGraceMs ?? 8_000;
+  /** Online as far as friends can tell: connected, or dropped but still inside the grace period. */
+  const appearsOnline = (userId: string): boolean => activeConnections.has(userId) || pendingOffline.has(userId);
   options.presence?.attach({
     notifyUser(userId, event, payload, notification) {
       const socketId = activeConnections.get(userId);
@@ -364,7 +382,16 @@ export function attachSocketServer(
 
   /** Tells every currently-online accepted friend of `playerId` that they just came online/offline. */
   async function broadcastPresence(playerId: string, event: 'friend:online' | 'friend:offline'): Promise<void> {
-    const friends = await listFriends(prisma, playerId);
+    let friends: Awaited<ReturnType<typeof listFriends>>;
+    try {
+      friends = await listFriends(prisma, playerId);
+    } catch {
+      return;
+    }
+    // The friends query is async, so an online and an offline broadcast for
+    // the same player can finish out of order. Send only what is still true
+    // now, so a stale event can't overwrite a newer one on the client.
+    if (appearsOnline(playerId) !== (event === 'friend:online')) return;
     for (const friend of friends) {
       const friendSocketId = activeConnections.get(friend.userId);
       if (friendSocketId) io.to(friendSocketId).emit(event, { userId: playerId });
@@ -382,7 +409,31 @@ export function attachSocketServer(
     activeConnections.set(playerId, socket.id);
     // A new connection is a foreground app until it says otherwise.
     backgroundUsers.delete(playerId);
-    void broadcastPresence(playerId, 'friend:online');
+    const graceTimer = pendingOffline.get(playerId);
+    if (graceTimer) {
+      // Back within the grace period: friends never saw them go offline,
+      // so there's nothing to announce.
+      clearTimeout(graceTimer);
+      pendingOffline.delete(playerId);
+    } else {
+      void broadcastPresence(playerId, 'friend:online');
+    }
+
+    // A reconnect (the app came back from the background, e.g. after sharing
+    // an invite, or the network dropped) is a brand-new socket: in no
+    // socket.io room and with no `roomId`. If this player is still waiting in
+    // a private room's lobby, put the new socket back in it - otherwise they
+    // never get another `privateroom:lobby` (the host sees nobody join), the
+    // host's `privateroom:start` fails with not-in-a-room, and at start
+    // `findSocketIdForPlayer` misses them so their seat goes to a bot.
+    const waitingRoom = repository
+      .list()
+      .find((r) => r.mode === 'private' && r.state === null && r.pendingPlayerIds.includes(playerId));
+    if (waitingRoom) {
+      socket.data.roomId = waitingRoom.roomId;
+      void socket.join(waitingRoom.roomId);
+      socket.emit('privateroom:lobby', { pendingPlayerIds: waitingRoom.pendingPlayerIds });
+    }
 
     socket.on('app:state', (payload: unknown) => {
       if (activeConnections.get(playerId) !== socket.id) return;
@@ -407,6 +458,9 @@ export function attachSocketServer(
           roomCode: room.roomCode!,
           joinLink: buildJoinLink('https://bhabhi-tholla.invalid', room.roomCode!),
         });
+        // The host is the room's first pending player - show them their own
+        // seat now rather than an empty table until someone joins.
+        socket.emit('privateroom:lobby', { pendingPlayerIds: room.pendingPlayerIds });
       },
     );
 
@@ -551,7 +605,14 @@ export function attachSocketServer(
       if (activeConnections.get(playerId) === socket.id) {
         activeConnections.delete(playerId);
         backgroundUsers.delete(playerId);
-        void broadcastPresence(playerId, 'friend:offline');
+        clearTimeout(pendingOffline.get(playerId));
+        pendingOffline.set(
+          playerId,
+          setTimeout(() => {
+            pendingOffline.delete(playerId);
+            if (!activeConnections.has(playerId)) void broadcastPresence(playerId, 'friend:offline');
+          }, presenceOfflineGraceMs),
+        );
       }
       rateLimiter.clear(socket.id);
 
@@ -706,7 +767,7 @@ export function attachSocketServer(
         void (async () => {
           try {
             const friends = await listFriends(prisma, socket.data.playerId);
-            ack?.({ ok: true, onlineUserIds: friends.map((f) => f.userId).filter((id) => activeConnections.has(id)) });
+            ack?.({ ok: true, onlineUserIds: friends.map((f) => f.userId).filter(appearsOnline) });
           } catch {
             ack?.({ ok: false, error: 'unknown' });
           }
@@ -748,6 +809,8 @@ export function attachSocketServer(
     shutdown: () => {
       timers.clearAll();
       clearInterval(staleRoomSweepTimer);
+      for (const timer of pendingOffline.values()) clearTimeout(timer);
+      pendingOffline.clear();
     },
   };
 }

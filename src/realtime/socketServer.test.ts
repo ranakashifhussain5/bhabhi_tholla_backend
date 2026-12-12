@@ -57,6 +57,9 @@ interface TestServer {
   baseUrl: string;
 }
 
+/** Short, so a test waiting for friend:offline doesn't sit out the real grace period. */
+const TEST_PRESENCE_GRACE_MS = 150;
+
 async function createTestServer(
   turnTimeoutMs: number,
   rateLimits?: Readonly<Record<RateLimitCategory, RateLimitConfig>>,
@@ -74,6 +77,7 @@ async function createTestServer(
     jwtSecrets,
     botMoveDelayMs,
     roundResolveDelayMs,
+    presenceOfflineGraceMs: TEST_PRESENCE_GRACE_MS,
     ...(rateLimits ? { rateLimits } : {}),
     ...(rateLimitMuteMs === undefined ? {} : { rateLimitMuteMs }),
   });
@@ -387,6 +391,65 @@ describe('socketServer integration (real socket.io-client)', () => {
     15_000,
   );
 
+  it(
+    "puts a host who reconnects while waiting back in their private room's lobby",
+    async () => {
+      const pool = new SocketPool();
+      try {
+        const [alice, bob, carol] = await Promise.all(
+          Array.from({ length: 3 }, () => createGuestSession(prisma, jwtSecrets)),
+        );
+        const firstAliceSocket = pool.connect(server.baseUrl, alice!.tokens.accessToken);
+        const bobSocket = pool.connect(server.baseUrl, bob!.tokens.accessToken);
+        const carolSocket = pool.connect(server.baseUrl, carol!.tokens.accessToken);
+
+        const ownSeat = new Promise<{ pendingPlayerIds: string[] }>((resolve) => {
+          firstAliceSocket.once('privateroom:lobby', resolve);
+        });
+        const created = await new Promise<{ roomId: string; roomCode: string }>((resolve) => {
+          firstAliceSocket.emit('privateroom:create', {}, resolve);
+        });
+        expect((await ownSeat).pendingPlayerIds).toEqual([alice!.userId]);
+
+        // The app went to the background (sharing the invite) and came back
+        // on a fresh socket, which kicks the old one.
+        const aliceSocket = pool.connect(server.baseUrl, alice!.tokens.accessToken);
+        const resynced = await new Promise<{ pendingPlayerIds: string[] }>((resolve) => {
+          aliceSocket.once('privateroom:lobby', resolve);
+        });
+        expect(resynced.pendingPlayerIds).toEqual([alice!.userId]);
+
+        const aliceSeesBoth = new Promise<void>((resolve) => {
+          aliceSocket.on('privateroom:lobby', (lobby: { pendingPlayerIds: string[] }) => {
+            if (lobby.pendingPlayerIds.length === 3) resolve();
+          });
+        });
+        for (const socket of [bobSocket, carolSocket]) {
+          await new Promise<void>((resolve) => {
+            socket.emit('privateroom:join', { roomCode: created.roomCode }, (res: AckResponse) => {
+              expect(res.ok).toBe(true);
+              resolve();
+            });
+          });
+        }
+        await aliceSeesBoth;
+
+        const aliceGotState = new Promise<PlayerView>((resolve) => aliceSocket.once('room:state', resolve));
+        await new Promise<void>((resolve) => {
+          aliceSocket.emit('privateroom:start', {}, (res: AckResponse) => {
+            expect(res.ok).toBe(true);
+            resolve();
+          });
+        });
+        await aliceGotState;
+      } finally {
+        pool.closeAll();
+      }
+      await waitForParticipants('private', 3);
+    },
+    15_000,
+  );
+
   it('rejects malformed socket payloads cleanly instead of crashing the connection', async () => {
     const pool = new SocketPool();
     try {
@@ -562,6 +625,45 @@ describe('socketServer integration (real socket.io-client)', () => {
       });
       bobSocket.disconnect();
       expect((await aliceSawBobOffline).userId).toBe(bob.userId);
+    } finally {
+      pool.closeAll();
+    }
+  });
+
+  it('keeps a friend online through a quick reconnect instead of flickering offline and back', async () => {
+    const pool = new SocketPool();
+    try {
+      const [alice, bob] = await Promise.all([
+        createGuestSession(prisma, jwtSecrets),
+        createGuestSession(prisma, jwtSecrets),
+      ]);
+      await sendFriendRequest(prisma, alice.userId, bob.userId);
+      const [request] = await listIncomingRequests(prisma, bob.userId);
+      await respondToFriendRequest(prisma, bob.userId, request!.friendshipId, true);
+
+      const aliceSocket = pool.connect(server.baseUrl, alice.tokens.accessToken);
+      await new Promise<void>((resolve) => aliceSocket.on('connect', resolve));
+      const firstOnline = new Promise<void>((resolve) => aliceSocket.once('friend:online', () => resolve()));
+      const bobSocket = pool.connect(server.baseUrl, bob.tokens.accessToken);
+      await new Promise<void>((resolve) => bobSocket.on('connect', resolve));
+      await firstOnline;
+
+      const seen: string[] = [];
+      aliceSocket.on('friend:online', () => seen.push('online'));
+      aliceSocket.on('friend:offline', () => seen.push('offline'));
+
+      // Bob's network blips: his socket drops and a new one connects well
+      // inside the grace period.
+      bobSocket.disconnect();
+      const bobAgain = pool.connect(server.baseUrl, bob.tokens.accessToken);
+      await new Promise<void>((resolve) => bobAgain.on('connect', resolve));
+      await new Promise((resolve) => setTimeout(resolve, TEST_PRESENCE_GRACE_MS * 3));
+      expect(seen).toEqual([]);
+
+      const snapshot = await new Promise<{ ok: boolean; onlineUserIds?: string[] }>((resolve) => {
+        aliceSocket.emit('friend:presence', {}, resolve);
+      });
+      expect(snapshot.onlineUserIds).toEqual([bob.userId]);
     } finally {
       pool.closeAll();
     }
