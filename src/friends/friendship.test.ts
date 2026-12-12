@@ -128,17 +128,17 @@ describe('respondToFriendRequest', () => {
   it('lists each friend with their avatar (preset or uploaded photo)', async () => {
     const alice = await makeUser();
     const bob = await makeUser();
-    await prisma.user.update({ where: { id: alice }, data: { avatarPresetId: 3 } });
+    await prisma.user.update({ where: { id: alice }, data: { avatarPresetId: 3, name: 'Alice A' } });
     await prisma.user.update({ where: { id: bob }, data: { avatarUrl: 'https://example.com/bob.png' } });
     await sendFriendRequest(prisma, alice, bob);
     const [request] = await listIncomingRequests(prisma, bob);
     await respondToFriendRequest(prisma, bob, request!.friendshipId, true);
 
     expect(await listFriends(prisma, alice)).toEqual([
-      expect.objectContaining({ userId: bob, avatarPresetId: null, avatarUrl: 'https://example.com/bob.png' }),
+      expect.objectContaining({ userId: bob, name: null, avatarPresetId: null, avatarUrl: 'https://example.com/bob.png' }),
     ]);
     expect(await listFriends(prisma, bob)).toEqual([
-      expect.objectContaining({ userId: alice, avatarPresetId: 3, avatarUrl: null }),
+      expect.objectContaining({ userId: alice, name: 'Alice A', avatarPresetId: 3, avatarUrl: null }),
     ]);
   });
 
