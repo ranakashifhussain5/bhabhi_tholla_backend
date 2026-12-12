@@ -18,6 +18,7 @@ import { persistGameResult } from '../db/results.js';
 import type { Card } from '../engine/index.js';
 import { listFriends } from '../friends/index.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { displayNameOf } from '../profile/displayName.js';
 import { notificationNameOf, sendPushToUser } from '../notifications/index.js';
 import {
   DEFAULT_BOT_MOVE_DELAY_MS,
@@ -273,14 +274,14 @@ export function attachSocketServer(
       try {
         const users = await prisma.user.findMany({
           where: { id: { in: ids } },
-          select: { id: true, name: true, username: true, avatarPresetId: true, avatarUrl: true },
+          select: { id: true, name: true, publicId: true, avatarPresetId: true, avatarUrl: true },
         });
         const byId = new Map(users.map((u) => [u.id, u]));
         for (const seat of room.seats) {
           const user = seat.playerId ? byId.get(seat.playerId) : undefined;
           if (!user) continue;
-          seat.name = user.name ?? user.username ?? null;
-          seat.username = user.username ?? null;
+          seat.name = displayNameOf(user);
+          seat.publicId = user.publicId;
           seat.avatarPresetId = user.avatarPresetId;
           seat.avatarUrl = user.avatarUrl;
         }

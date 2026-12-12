@@ -1,30 +1,35 @@
-import { defaultProfanityFilter } from '../chat/index.js';
 import type { ProfanityFilter } from '../chat/index.js';
+import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { isNameTakenError, nameFields, validateName } from './displayName.js';
 import { ProfileError } from './errors.js';
-
-export const NAME_MIN_LENGTH = 1;
-export const NAME_MAX_LENGTH = 50;
 
 export interface SetNameOptions {
   profanityFilter?: ProfanityFilter;
 }
 
-/** Sets/changes the caller's display name - unlike username, freely editable: no cooldown, no uniqueness requirement. */
+/**
+ * Sets/changes the caller's display name. No cooldown, but names are unique
+ * case-insensitively: 400 `invalid-name` for a name breaking the rules (see
+ * displayName.ts), 409 `name-already-taken` when another player has it.
+ * Re-setting your own current name (even in different casing) is fine.
+ */
 export async function setName(
   prisma: PrismaClient,
   userId: string,
   name: string,
   options: SetNameOptions = {},
-): Promise<void> {
-  const filter = options.profanityFilter ?? defaultProfanityFilter;
-  const trimmed = name.trim();
+): Promise<string> {
+  const valid = validateName(name, options);
 
-  const lengthValid = trimmed.length >= NAME_MIN_LENGTH && trimmed.length <= NAME_MAX_LENGTH;
-  if (!lengthValid || filter.containsProfanity(trimmed)) {
-    throw new ProfileError('invalid-name');
+  try {
+    await prisma.user.update({ where: { id: userId }, data: nameFields(valid) });
+  } catch (err) {
+    if (isNameTakenError(err)) throw new ProfileError('name-already-taken');
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new ProfileError('user-not-found');
+    }
+    throw err;
   }
-
-  const result = await prisma.user.updateMany({ where: { id: userId }, data: { name: trimmed } });
-  if (result.count === 0) throw new ProfileError('user-not-found');
+  return valid;
 }

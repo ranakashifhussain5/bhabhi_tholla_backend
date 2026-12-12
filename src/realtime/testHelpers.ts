@@ -20,7 +20,7 @@ export function makeTestRoom(options: {
     name: null,
     avatarPresetId: null,
     avatarUrl: null,
-    username: null,
+    publicId: null,
   }));
 
   return {

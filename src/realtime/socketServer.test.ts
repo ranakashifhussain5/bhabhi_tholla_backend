@@ -741,20 +741,21 @@ describe('socketServer integration (real socket.io-client)', () => {
         await invited;
         // The push is sent after a name lookup, just after the ack.
         await new Promise((resolve) => setTimeout(resolve, 50));
-        return { bob, roomCode: created.roomCode };
+        return { alice, bob, roomCode: created.roomCode };
       } finally {
         pool.closeAll();
       }
     }
 
     it('gets the invite on the socket and as a system notification', async () => {
-      const { bob, roomCode } = await inviteBob(true);
+      const { alice, bob, roomCode } = await inviteBob(true);
       expect(sendPushToUser).toHaveBeenCalledWith(
         expect.anything(),
         bob.userId,
         'friend:invite',
         expect.objectContaining({ roomCode }),
-        { title: 'Room invite', body: `A friend invited you to room ${roomCode}` },
+        // A guest inviter is named by their auto "Player<publicId>".
+        { title: 'Room invite', body: `${alice.name} invited you to room ${roomCode}` },
       );
     });
 

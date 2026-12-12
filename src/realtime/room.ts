@@ -25,8 +25,8 @@ export interface SeatBinding {
   /** Built-in avatar preset id (mutually exclusive with avatarUrl, like the User row). */
   avatarPresetId: number | null;
   avatarUrl: string | null;
-  /** The player's unique username (filled in by `loadSeatProfiles`), so a client can send a friend request from the table; `name` may be a non-unique display name. Null for bots and players who never set one. */
-  username: string | null;
+  /** The player's 10-digit public player number (filled in by `loadSeatProfiles`), so a client can send a friend request from the table. Null for bots. Not to be confused with `playerId`, the internal user id. */
+  publicId: string | null;
 }
 
 /**
@@ -118,7 +118,7 @@ export function startGame(room: Room, playerIds: ReadonlyArray<string | null>): 
       name: persona?.name ?? null,
       avatarPresetId: persona?.avatarPresetId ?? null,
       avatarUrl: null,
-      username: null,
+      publicId: null,
     };
   });
 }

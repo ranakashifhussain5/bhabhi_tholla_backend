@@ -12,6 +12,8 @@ interface TokenPair {
 
 interface GuestSessionBody {
   userId: string;
+  publicId: string;
+  name: string;
   tokens: TokenPair;
 }
 
@@ -60,6 +62,8 @@ describe('POST /auth/guest', () => {
     expect(response.statusCode).toBe(200);
     const body = asGuestSession(response);
     expect(body.userId).toBeTruthy();
+    expect(body.publicId).toMatch(/^[1-9]\d{9}$/);
+    expect(body.name).toBe(`Player${body.publicId}`);
     expect(body.tokens.accessToken).toBeTruthy();
     expect(body.tokens.refreshToken).toBeTruthy();
   });
@@ -98,6 +102,52 @@ describe('POST /auth/signup', () => {
       headers: { authorization: `Bearer ${body.tokens.accessToken}` },
     });
     expect(me.json<{ email: string | null }>().email).toBe('signup@example.com');
+    expect(body.name).toBe(`Player${body.publicId}`);
+  });
+
+  it('takes the display name chosen on the signup form', async () => {
+    const app = await makeApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'named@example.com', password: 'password123', name: '  Ali  Khan ' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = asGuestSession(response);
+    expect(body.name).toBe('Ali Khan');
+    expect(body.publicId).toMatch(/^[1-9]\d{9}$/);
+  });
+
+  it('rejects an invalid display name with 400, creating no account', async () => {
+    const app = await makeApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'badname@example.com', password: 'password123', name: 'x' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'invalid-name' });
+    expect(await prisma.user.count({ where: { email: 'badname@example.com' } })).toBe(0);
+  });
+
+  it('rejects a display name someone already has with 409 name-already-taken', async () => {
+    const app = await makeApp();
+    await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'first@example.com', password: 'password123', name: 'Ali Khan' },
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/auth/signup',
+      payload: { email: 'second@example.com', password: 'password123', name: 'ali khan' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ error: 'name-already-taken' });
+    expect(await prisma.user.count({ where: { email: 'second@example.com' } })).toBe(0);
   });
 
   it('rejects a malformed request body', async () => {
@@ -120,6 +170,7 @@ describe('POST /auth/signup', () => {
       payload: { email: 'taken-signup@example.com', password: 'differentpass' },
     });
     expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ error: 'email-already-in-use' });
   });
 });
 
@@ -265,8 +316,9 @@ describe('POST /auth/link and /auth/login', () => {
 
 interface MeResponseBody {
   userId: string;
+  publicId: string;
   email: string | null;
-  name: string | null;
+  name: string;
   avatarPresetId: number | null;
   avatarUrl: string | null;
   rankPoints: number;
@@ -287,6 +339,8 @@ describe('GET /me', () => {
     expect(response.statusCode).toBe(200);
     const body = response.json<MeResponseBody>();
     expect(body.userId).toBe(guest.userId);
+    expect(body.publicId).toBe(guest.publicId);
+    expect(body.name).toBe(guest.name);
     expect(body.email).toBeNull();
     expect(body.rankPoints).toBe(0);
     expect(body.tier).toBe('Bronze');
@@ -333,77 +387,63 @@ describe('GET /me', () => {
 });
 
 interface SearchResponseBody {
-  results: { userId: string; username: string }[];
+  results: { userId: string; publicId: string; name: string }[];
 }
 
 interface FriendRequestsResponseBody {
-  requests: { friendshipId: string; fromUserId: string; fromUsername: string | null }[];
+  requests: { friendshipId: string; fromUserId: string; fromPublicId: string; fromName: string }[];
 }
 
 interface FriendsListResponseBody {
-  friends: { friendshipId: string; userId: string; username: string | null }[];
+  friends: { friendshipId: string; userId: string; publicId: string; name: string }[];
 }
 
-async function makeGuestWithUsername(
+async function makeGuestWithName(
   app: Awaited<ReturnType<typeof makeApp>>,
-  username: string,
+  name: string,
 ): Promise<GuestSessionBody> {
   const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
-  await app.inject({
+  const response = await app.inject({
     method: 'POST',
-    url: '/me/username',
+    url: '/me/name',
     headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
-    payload: { username },
+    payload: { name },
   });
-  return guest;
+  expect(response.statusCode).toBe(200);
+  return { ...guest, name };
 }
 
-describe('POST /me/username', () => {
-  it('sets a valid username', async () => {
+describe('POST /me/name', () => {
+  it('rejects a name another player has with 409 name-already-taken', async () => {
     const app = await makeApp();
-    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/me/username',
-      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
-      payload: { username: 'player_one' },
-    });
-
-    expect(response.statusCode).toBe(200);
-  });
-
-  it('rejects an invalid username with 400', async () => {
-    const app = await makeApp();
-    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/me/username',
-      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
-      payload: { username: 'a' },
-    });
-
-    expect(response.statusCode).toBe(400);
-  });
-
-  it('rejects a name already taken with 409', async () => {
-    const app = await makeApp();
-    await makeGuestWithUsername(app, 'duplicate_name');
+    await makeGuestWithName(app, 'Taken Name');
     const bob = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
 
     const response = await app.inject({
       method: 'POST',
-      url: '/me/username',
+      url: '/me/name',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { username: 'duplicate_name' },
+      payload: { name: 'TAKEN name' },
     });
 
     expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ error: 'name-already-taken' });
   });
-});
 
-describe('POST /me/name', () => {
+  it('returns the stored (normalized) name', async () => {
+    const app = await makeApp();
+    const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/me/name',
+      headers: { authorization: `Bearer ${guest.tokens.accessToken}` },
+      payload: { name: '  Ali   Khan ' },
+    });
+
+    expect(response.json()).toEqual({ ok: true, name: 'Ali Khan' });
+  });
+
   it('sets a valid display name', async () => {
     const app = await makeApp();
     const guest = asGuestSession(await app.inject({ method: 'POST', url: '/auth/guest' }));
@@ -563,10 +603,10 @@ describe('POST /me/avatar/upload', () => {
 });
 
 describe('GET /friends/search', () => {
-  it('finds a player by username prefix', async () => {
+  it('finds a player by name prefix', async () => {
     const app = await makeApp();
-    await makeGuestWithUsername(app, 'searchable_bob');
-    const alice = await makeGuestWithUsername(app, 'alice');
+    await makeGuestWithName(app, 'searchable_bob');
+    const alice = await makeGuestWithName(app, 'alice');
 
     const response = await app.inject({
       method: 'GET',
@@ -577,12 +617,28 @@ describe('GET /friends/search', () => {
     expect(response.statusCode).toBe(200);
     const { results } = response.json<SearchResponseBody>();
     expect(results).toHaveLength(1);
-    expect(results[0]?.username).toBe('searchable_bob');
+    expect(results[0]?.name).toBe('searchable_bob');
+  });
+
+  it('finds a player by their exact 10-digit publicId', async () => {
+    const app = await makeApp();
+    const bob = await makeGuestWithName(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/friends/search?q=${bob.publicId}`,
+      headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const { results } = response.json<SearchResponseBody>();
+    expect(results.map((r) => [r.userId, r.publicId, r.name])).toEqual([[bob.userId, bob.publicId, 'bob']]);
   });
 
   it('rejects a missing query with 400', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
+    const alice = await makeGuestWithName(app, 'alice');
 
     const response = await app.inject({
       method: 'GET',
@@ -597,14 +653,14 @@ describe('GET /friends/search', () => {
 describe('friend request lifecycle', () => {
   it('request -> accept makes both users appear in each other\'s friends list', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
-    const bob = await makeGuestWithUsername(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+    const bob = await makeGuestWithName(app, 'bob');
 
     const sendResponse = await app.inject({
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-      payload: { recipientUsername: 'bob' },
+      payload: { recipientPublicId: bob.publicId },
     });
     expect(sendResponse.statusCode).toBe(200);
 
@@ -615,7 +671,8 @@ describe('friend request lifecycle', () => {
     });
     const { requests } = incoming.json<FriendRequestsResponseBody>();
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.fromUsername).toBe('alice');
+    expect(requests[0]?.fromName).toBe('alice');
+    expect(requests[0]?.fromPublicId).toBe(alice.publicId);
 
     const acceptResponse = await app.inject({
       method: 'POST',
@@ -629,19 +686,19 @@ describe('friend request lifecycle', () => {
       url: '/friends',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    expect(aliceFriends.json<FriendsListResponseBody>().friends.map((f) => f.username)).toEqual(['bob']);
+    expect(aliceFriends.json<FriendsListResponseBody>().friends.map((f) => [f.name, f.publicId])).toEqual([['bob', bob.publicId]]);
   });
 
   it('request -> reject leaves no friendship', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
-    const bob = await makeGuestWithUsername(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+    const bob = await makeGuestWithName(app, 'bob');
 
     await app.inject({
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-      payload: { recipientUsername: 'bob' },
+      payload: { recipientPublicId: bob.publicId },
     });
     const incoming = await app.inject({
       method: 'GET',
@@ -665,15 +722,15 @@ describe('friend request lifecycle', () => {
     expect(bobFriends.json<FriendsListResponseBody>().friends).toEqual([]);
   });
 
-  it('a request to an unknown username returns 404', async () => {
+  it('a request to an unknown publicId returns 404', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
+    const alice = await makeGuestWithName(app, 'alice');
 
     const response = await app.inject({
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-      payload: { recipientUsername: 'nobody_here' },
+      payload: { recipientPublicId: '1000000000' },
     });
 
     expect(response.statusCode).toBe(404);
@@ -681,13 +738,13 @@ describe('friend request lifecycle', () => {
 
   it('DELETE /friends/:id removes an accepted friendship', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
-    const bob = await makeGuestWithUsername(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+    const bob = await makeGuestWithName(app, 'bob');
     await app.inject({
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-      payload: { recipientUsername: 'bob' },
+      payload: { recipientPublicId: bob.publicId },
     });
     const incoming = await app.inject({
       method: 'GET',
@@ -732,14 +789,14 @@ describe('friend request lifecycle', () => {
       },
     };
     const app = await buildApp({ prisma, jwtSecrets, presence });
-    const alice = await makeGuestWithUsername(app, 'alice');
-    const bob = await makeGuestWithUsername(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+    const bob = await makeGuestWithName(app, 'bob');
 
     await app.inject({
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-      payload: { recipientUsername: 'bob' },
+      payload: { recipientPublicId: bob.publicId },
     });
     notified.length = 0;
 
@@ -747,7 +804,7 @@ describe('friend request lifecycle', () => {
       method: 'POST',
       url: '/friends/request',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { recipientUsername: 'alice' },
+      payload: { recipientPublicId: alice.publicId },
     });
     expect(secondResponse.statusCode).toBe(200);
 
@@ -919,7 +976,8 @@ interface ConversationsResponseBody {
   conversations: {
     friendshipId: string;
     userId: string;
-    username: string | null;
+    publicId: string;
+    name: string;
     lastMessage: { text: string; sentAt: string; fromMe: boolean } | null;
     unreadCount: number;
   }[];
@@ -928,13 +986,13 @@ interface ConversationsResponseBody {
 async function makeFriendedPair(
   app: Awaited<ReturnType<typeof makeApp>>,
 ): Promise<{ alice: GuestSessionBody; bob: GuestSessionBody }> {
-  const alice = await makeGuestWithUsername(app, 'alice');
-  const bob = await makeGuestWithUsername(app, 'bob');
+  const alice = await makeGuestWithName(app, 'alice');
+  const bob = await makeGuestWithName(app, 'bob');
   await app.inject({
     method: 'POST',
     url: '/friends/request',
     headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
-    payload: { recipientUsername: 'bob' },
+    payload: { recipientPublicId: bob.publicId },
   });
   const incoming = await app.inject({
     method: 'GET',
@@ -1020,8 +1078,8 @@ describe('direct messages', () => {
 
   it('refuses a message to a non-friend with 403', async () => {
     const app = await makeApp();
-    const alice = await makeGuestWithUsername(app, 'alice');
-    const bob = await makeGuestWithUsername(app, 'bob');
+    const alice = await makeGuestWithName(app, 'alice');
+    const bob = await makeGuestWithName(app, 'bob');
 
     const response = await app.inject({
       method: 'POST',
@@ -1072,7 +1130,7 @@ describe('direct messages', () => {
     expect(response.statusCode).toBe(200);
     const { conversations } = response.json<ConversationsResponseBody>();
     expect(conversations).toHaveLength(1);
-    expect(conversations[0]?.username).toBe('bob');
+    expect(conversations[0]?.name).toBe('bob');
     expect(conversations[0]?.lastMessage?.text).toBe('hi alice');
     expect(conversations[0]?.lastMessage?.fromMe).toBe(false);
     expect(conversations[0]?.unreadCount).toBe(1);

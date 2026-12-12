@@ -11,12 +11,12 @@ model User {
   id           String   @id @default(uuid())
   email        String?  @unique
   passwordHash String?
-  /** Public handle for friend search - distinct from the private email used for login. */
-  username     String?  @unique
-  /** Rate-limits how often username can change (see the friends-system plan's decision log). */
-  usernameChangedAt DateTime?
-  /** Display name shown in-game - unlike username, freely editable (no cooldown, no uniqueness). */
+  /** Public 10-digit player number - system-assigned at creation by the DB's generate_public_id(), unique, never changes. What other players see and search by; distinct from the private email used for login. */
+  publicId     String   @unique @default(dbgenerated("generate_public_id()"))
+  /** Display name shown everywhere - chosen at signup (a guest gets "Player<publicId>"), changeable any time, unique case-insensitively via nameKey. */
   name         String?
+  /** Lowercased name: the case-insensitive uniqueness key for name. Always written together with name (see profile/displayName.ts). */
+  nameKey      String?  @unique
   /** Set when the avatar is a built-in preset (see profile/avatarPresets.ts) rather than an uploaded image. Mutually exclusive with avatarUrl. */
   avatarPresetId Int?
   /** Set when the avatar is a custom uploaded image (Firebase Storage URL). Mutually exclusive with avatarPresetId. */
@@ -38,6 +38,12 @@ model User {
   friendRequestsReceived Friendship[] @relation("FriendRequestsReceived")
   messagesSent     Message[] @relation("MessagesSent")
   messagesReceived Message[] @relation("MessagesReceived")
+
+  // Trigram index so friend search by name (a "starts with" on the
+  // lowercased nameKey, i.e. LIKE 'abc%') uses an index instead of scanning
+  // every user. Needs the pg_trgm extension, which the
+  // public_id_unique_name migration enables.
+  @@index([nameKey(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 model Game {

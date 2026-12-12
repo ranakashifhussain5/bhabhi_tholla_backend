@@ -1,5 +1,6 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { assignAutoName, isNameTakenError, nameFields, validateName } from '../profile/displayName.js';
 import type { GuestSession } from './guest.js';
 import { issueTokenPair } from './jwt.js';
 import type { JwtSecrets, TokenPair } from './jwt.js';
@@ -60,21 +61,38 @@ export async function linkEmailPassword(
  * guest step first - for someone who wants to sign up rather than play as
  * a guest. Distinct from `linkEmailPassword`, which upgrades an *existing*
  * (already-authenticated) user instead of creating a new row.
+ *
+ * [name] is the display name they chose on the signup form, validated
+ * like `setName` (`invalid-name`, `name-already-taken`); left out, they get
+ * the same auto "Player<publicId>" a guest gets.
  */
 export async function signupWithEmailPassword(
   prisma: PrismaClient,
   secrets: JwtSecrets,
   email: string,
   password: string,
+  name?: string,
 ): Promise<GuestSession> {
   const normalizedEmail = normalizeEmail(email);
+  let chosenName: string | undefined;
+  if (name !== undefined) {
+    try {
+      chosenName = validateName(name);
+    } catch {
+      throw new AuthError('invalid-name');
+    }
+  }
   const passwordHash = await hashPassword(password);
 
   try {
-    const user = await prisma.user.create({ data: { email: normalizedEmail, passwordHash } });
+    const user = await prisma.user.create({
+      data: { email: normalizedEmail, passwordHash, ...(chosenName ? nameFields(chosenName) : {}) },
+    });
+    const finalName = chosenName ?? (await assignAutoName(prisma, user));
     const tokens = await issueTokenPair(user.id, secrets, user.tokenVersion);
-    return { userId: user.id, tokens };
+    return { userId: user.id, publicId: user.publicId, name: finalName, tokens };
   } catch (err) {
+    if (isNameTakenError(err)) throw new AuthError('name-already-taken');
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       throw new AuthError('email-already-in-use');
     }

@@ -3,6 +3,7 @@ import type { ProfanityFilter } from '../chat/index.js';
 import { areFriends } from '../friends/index.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { displayNameOf } from '../profile/displayName.js';
 import { DmError } from './errors.js';
 
 export const MAX_MESSAGE_LENGTH = 2000;
@@ -20,7 +21,10 @@ export interface MessageEntry {
 export interface ConversationSummary {
   friendshipId: string;
   userId: string;
-  username: string | null;
+  /** The friend's 10-digit public player number. */
+  publicId: string;
+  /** The friend's display name. */
+  name: string;
   lastMessage: { text: string; sentAt: Date; fromMe: boolean } | null;
   unreadCount: number;
 }
@@ -133,7 +137,8 @@ export async function listConversations(prisma: PrismaClient, userId: string): P
     return {
       friendshipId: f.id,
       userId: other.id,
-      username: other.username,
+      publicId: other.publicId,
+      name: displayNameOf(other),
       lastMessage: last ? { text: last.text, sentAt: last.sentAt, fromMe: last.senderId === userId } : null,
       unreadCount: unreadByOther.get(other.id) ?? 0,
     };

@@ -81,26 +81,25 @@ All bodies are JSON. Rate-limited per the table below (`429` once exceeded).
 | Method & path | Body | Auth | Rate limit | Returns |
 | --- | --- | --- | --- | --- |
 | `GET /health` | - | no | 100/min | `{ status: "ok" }` |
-| `POST /auth/guest` | - | no | 10/min | `{ userId, tokens: { accessToken, refreshToken } }` - new guest identity, no signup needed |
-| `POST /auth/signup` | `{ email, password }` | no | 10/min | `{ userId, tokens: { accessToken, refreshToken } }` - creates a brand new account directly, no guest step |
+| `POST /auth/guest` | - | no | 10/min | `{ userId, publicId, name, tokens: { accessToken, refreshToken } }` - new guest identity, no signup needed; gets a fresh `publicId` and the auto name `Player<publicId>` |
+| `POST /auth/signup` | `{ email, password, name? }` | no | 10/min | `{ userId, publicId, name, tokens: { accessToken, refreshToken } }` - creates a brand new account directly, no guest step. `name` is the display name chosen on the form (same rules as `POST /me/name`: 400 `invalid-name`, 409 `name-already-taken`); omitted, it's `Player<publicId>`. 409 `email-already-in-use` |
 | `POST /auth/refresh` | `{ refreshToken }` | no | 20/min | `{ accessToken, refreshToken }` - rotates both |
 | `POST /auth/link` | `{ email, password }` | `Authorization: Bearer <accessToken>` | 20/min | `{ ok: true, tokens: { accessToken, refreshToken } }` - upgrades the authenticated guest in place, or changes its password if already linked |
 | `POST /auth/login` | `{ email, password }` | no | 10/min | `{ accessToken, refreshToken }` |
-| `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, email: string \| null, name: string \| null, avatarPresetId: number \| null, avatarUrl: string \| null, rankPoints, tier }` |
-| `POST /me/username` | `{ username }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's public handle (409 if taken, 429 if changed within the last 30 days, 400 if invalid or profane) |
-| `POST /me/name` | `{ name }` | Bearer | 10/min | `{ ok: true }` - sets/changes the caller's display name, 1-50 chars. Unlike username: no cooldown, no uniqueness (400 if empty/too long/profane) |
+| `GET /me` | - | `Authorization: Bearer <accessToken>` | 100/min | `{ userId, publicId, email: string \| null, name, avatarPresetId: number \| null, avatarUrl: string \| null, rankPoints, tier }` |
+| `POST /me/name` | `{ name }` | Bearer | 10/min | `{ ok: true, name }` (the stored, normalized name) - sets/changes the caller's display name: 3-20 chars of letters, digits, spaces and `_`, unique ignoring case, no cooldown. 400 `invalid-name` (rule broken, profane, or shaped like an auto name `Player<digits>`), 409 `name-already-taken` |
 | `POST /me/email` | `{ newEmail, password }` | Bearer | 10/min | `{ ok: true }` - changes the email on an already-linked account; confirms identity with the current password rather than verifying the new address (see "Profile" below). 403 wrong password, 409 email already in use |
 | `POST /me/avatar/preset` | `{ presetId }` | Bearer | 10/min | `{ ok: true }` - sets the avatar to one of `PRESET_AVATAR_COUNT` built-in presets (artwork is bundled client-side, this just records the id), clearing any uploaded avatar. 400 if out of range |
 | `POST /me/avatar/upload` | multipart `file` (image, ≤2MB) | Bearer | 10/min | `{ ok: true, avatarUrl }` - uploads a custom avatar to Cloudinary, clearing any preset. 400 wrong type/empty, 413 too large, 503 if Cloudinary isn't configured |
 | `POST /me/fcm-token` | `{ token }` | Bearer | 10/min | `{ ok: true }` - registers/replaces the caller's push-notification device token (see "Push notifications" below) |
 | `GET /me/points-history?before=` | - | Bearer | 100/min | `{ matches: { gameId, mode, affectsRank, playerCount, position, pointsDelta, quitVoluntarily, startedAt, endedAt }[] }` - the caller's own finished matches, most recent first, 20 per page; pass `before` (ISO timestamp) to page further back |
-| `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, username }[] }` - prefix match, max 20, excludes the caller |
-| `POST /friends/request` | `{ recipientUsername }` | Bearer | 20/min | `{ ok: true }` - 404 unknown username, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
-| `GET /friends/requests` | - | Bearer | 100/min | `{ requests: { friendshipId, fromUserId, fromUsername, createdAt }[] }` - incoming pending requests |
+| `GET /friends/search?q=` | - | Bearer | 30/min | `{ results: { userId, publicId, name, avatarPresetId, avatarUrl }[] }` - a full 10-digit `q` (optionally `#`-prefixed) is an exact `publicId` lookup (never a prefix match); anything else is a case-insensitive name prefix match, max 20. Excludes the caller |
+| `POST /friends/request` | `{ recipientPublicId }` | Bearer | 20/min | `{ ok: true }` - 404 unknown publicId, 403 if blocked (recipient muted/reported the caller), 409 already friends/pending/at the friend cap |
+| `GET /friends/requests` | - | Bearer | 100/min | `{ requests: { friendshipId, fromUserId, fromPublicId, fromName, createdAt }[] }` - incoming pending requests |
 | `POST /friends/:id/accept` \| `POST /friends/:id/reject` | - | Bearer | 20/min | `{ ok: true }` - 404 not found/not the recipient, 409 already resolved |
 | `DELETE /friends/:id` | - | Bearer | 20/min | `{ ok: true }` - unfriends (either side can call it) |
-| `GET /friends` | - | Bearer | 100/min | `{ friends: { friendshipId, userId, username }[] }` |
-| `GET /dm/conversations` | - | Bearer | 100/min | `{ conversations: { friendshipId, userId, username, lastMessage: { text, sentAt, fromMe } \| null, unreadCount }[] }` - one entry per accepted friend (even if never messaged), sorted by most recent activity |
+| `GET /friends` | - | Bearer | 100/min | `{ friends: { friendshipId, userId, publicId, name, avatarPresetId, avatarUrl }[] }` |
+| `GET /dm/conversations` | - | Bearer | 100/min | `{ conversations: { friendshipId, userId, publicId, name, lastMessage: { text, sentAt, fromMe } \| null, unreadCount }[] }` - one entry per accepted friend (even if never messaged), sorted by most recent activity |
 | `POST /dm/:userId` | `{ text }` | Bearer | 60/min | `{ message: { id, senderId, recipientId, text, sentAt, readAt } }` - sends a direct message. 403 if not friends with `:userId`, 400 if empty/too long/profane |
 | `GET /dm/:userId?before=` | - | Bearer | 100/min | `{ messages: [...] }` - that pair's thread, oldest first, newest 50 by default; pass `before` (ISO timestamp) to page further back. 403 if not friends |
 | `POST /dm/:userId/read` | - | Bearer | 30/min | `{ ok: true }` - marks every unread message from `:userId` as read |
@@ -162,14 +161,22 @@ reach a fully closed app reliably.
 
 ### Profile
 
-`username` (set via `POST /me/username`) stays the public, rate-limited,
-unique handle used for friend search - `name`, `avatarPresetId`, and
-`avatarUrl` are the separate, freely-editable profile fields a player sees
-on their own profile screen:
+Every player has two public identifiers:
 
-- **Name** (`POST /me/name`) - a display name, 1-50 characters, checked
-  against the same profanity filter as `username` but with no cooldown and
-  no uniqueness requirement.
+- **`publicId`** - a random 10-digit player number (first digit never 0),
+  assigned by the database at account creation (`generate_public_id()`),
+  unique and never changing. Other players find you by it
+  (`GET /friends/search`) and send friend requests to it.
+- **Name** (`POST /me/name`, or `name` on `POST /auth/signup`) - the
+  display name shown everywhere: 3-20 characters of ASCII letters, digits,
+  spaces and `_` (no look-alike Unicode), profanity-filtered, and unique
+  ignoring case (stored lowercased in `nameKey`). No cooldown. A guest
+  starts as `Player<publicId>`, which is why names shaped like that are
+  reserved.
+
+`avatarPresetId` and `avatarUrl` are the other freely-editable profile
+fields:
+
 - **Email** (`POST /me/email`) - changes the email on an account that
   already linked one via `POST /auth/link`. Requires the current password
   rather than verifying the new address, since no email-sending service is
@@ -239,7 +246,7 @@ responds with at least `{ ok: boolean, error?: string }`.
 | Event | Payload |
 | --- | --- |
 | `room:joined` | `{ roomId, seat }` - sent once when a quick-play match is found |
-| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver`, `autoPlay` (the bot is playing your turns after a 30s timeout, until `autoplay:off`), `takeHandFrom` (between rounds: the seat whose hand you may ask for, else `null`), `takeRequest` (`{ seat, fromSeat, remainingMs }` - an open ask, else `null`; `play-card` is refused with `take-pending` while it's open), `round.handTake` (`{ seat, fromSeat, count }` - the take just before this round, never the cards), and per seat `name`/`avatarPresetId`/`avatarUrl` plus `username` (the unique handle for `POST /friends/request`; `null` for bots) - **never contains another player's hand** |
+| `room:state` | The player's view: own hand, everyone's card counts, round/turn state, `legalMoves` (only on your turn), `finishOrder`, `gameOver`, `autoPlay` (the bot is playing your turns after a 30s timeout, until `autoplay:off`), `takeHandFrom` (between rounds: the seat whose hand you may ask for, else `null`), `takeRequest` (`{ seat, fromSeat, remainingMs }` - an open ask, else `null`; `play-card` is refused with `take-pending` while it's open), `round.handTake` (`{ seat, fromSeat, count }` - the take just before this round, never the cards), and per seat `name`/`avatarPresetId`/`avatarUrl` plus `publicId` (the 10-digit player number for `POST /friends/request`; `null` for bots) - **never contains another player's hand** |
 | `privateroom:lobby` | `{ pendingPlayerIds }` - broadcast to a private room's lobby as players join |
 | `chat:message` | `{ seat, text, sentAt }` - never sent to a socket that has muted the sender |
 | `session:kicked` | `{ reason: "signed-in-elsewhere" }` - sent to a connection right before the server disconnects it because the same account connected again elsewhere |
@@ -276,7 +283,7 @@ share one real database and reset it between tests.
 | `src/auth/` | Guest identity, JWT issuing/verification, email/password linking |
 | `src/db/` | Prisma client, rank/tier math, game-result persistence |
 | `src/chat/` | Messages, profanity filter, mute, reports |
-| `src/friends/` | Usernames, friend requests/search, abuse-proofing (see `plans/pending/friends-system.md`) |
+| `src/friends/` | Friend requests, search by publicId/name, abuse-proofing (see `plans/pending/friends-system.md`) |
 | `src/profile/` | Display name, email change, avatar presets/upload (see `plans/pending/profile-system.md`) |
 | `src/dm/` | 1:1 direct messages between accepted friends (see `plans/pending/direct-messages.md`) |
 | `src/notifications/` | Firebase Cloud Messaging wrapper - best-effort push to a user with no live socket |

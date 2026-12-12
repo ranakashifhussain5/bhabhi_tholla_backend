@@ -22,11 +22,18 @@ import {
   listIncomingRequests,
   removeFriend,
   respondToFriendRequest,
-  searchUsersByUsername,
+  searchUsers,
   sendFriendRequest,
-  setUsername,
 } from './friends/index.js';
-import { changeEmail, MAX_AVATAR_BYTES, ProfileError, setAvatarPreset, setName, uploadAvatar } from './profile/index.js';
+import {
+  changeEmail,
+  displayNameOf,
+  MAX_AVATAR_BYTES,
+  ProfileError,
+  setAvatarPreset,
+  setName,
+  uploadAvatar,
+} from './profile/index.js';
 import { notificationNameOf } from './notifications/index.js';
 import type { PresenceNotifier } from './realtime/presence.js';
 
@@ -43,9 +50,11 @@ const emailPasswordSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8).max(72),
 });
+// Signup also takes the display name chosen on the form - optional, so an
+// account made without one still gets the auto "Player<publicId>".
+const signupBodySchema = emailPasswordSchema.extend({ name: z.string().min(1).max(100).optional() });
 const refreshBodySchema = z.object({ refreshToken: z.string().min(1) });
-const usernameBodySchema = z.object({ username: z.string().min(1) });
-const friendRequestBodySchema = z.object({ recipientUsername: z.string().min(1) });
+const friendRequestBodySchema = z.object({ recipientPublicId: z.string().regex(/^\d{10}$/) });
 const fcmTokenBodySchema = z.object({ token: z.string().min(1) });
 const nameBodySchema = z.object({ name: z.string().min(1) });
 const changeEmailBodySchema = z.object({ newEmail: z.string().email(), password: z.string().min(1) });
@@ -78,13 +87,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     '/auth/signup',
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const body = emailPasswordSchema.safeParse(request.body);
+      const body = signupBodySchema.safeParse(request.body);
       if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
 
       try {
-        return await signupWithEmailPassword(prisma, jwtSecrets, body.data.email, body.data.password);
+        return await signupWithEmailPassword(prisma, jwtSecrets, body.data.email, body.data.password, body.data.name);
       } catch (err) {
-        if (err instanceof AuthError) return reply.code(409).send({ error: err.reason });
+        if (err instanceof AuthError) {
+          return reply.code(err.reason === 'invalid-name' ? 400 : 409).send({ error: err.reason });
+        }
         throw err;
       }
     },
@@ -150,8 +161,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
     return {
       userId: user.id,
+      publicId: user.publicId,
       email: user.email,
-      name: user.name,
+      name: displayNameOf(user),
       avatarPresetId: user.avatarPresetId,
       avatarUrl: user.avatarUrl,
       rankPoints: user.rankPoints,
@@ -170,8 +182,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
 
       try {
-        await setName(prisma, userId, body.data.name);
-        return { ok: true };
+        const name = await setName(prisma, userId, body.data.name);
+        return { ok: true, name };
       } catch (err) {
         if (err instanceof ProfileError) return reply.code(profileErrorStatusCode(err.reason)).send({ error: err.reason });
         throw err;
@@ -240,26 +252,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.post(
-    '/me/username',
-    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
-    async (request, reply) => {
-      const userId = await requireUserId(request, jwtSecrets);
-      if (!userId) return reply.code(401).send({ error: 'unauthorized' });
-
-      const body = usernameBodySchema.safeParse(request.body);
-      if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
-
-      try {
-        await setUsername(prisma, userId, body.data.username);
-        return { ok: true };
-      } catch (err) {
-        if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
-        throw err;
-      }
-    },
-  );
-
   // Registers (or re-registers, on Firebase's own token-refresh) the
   // device that should receive a push when this user has no live socket.
   app.post(
@@ -298,7 +290,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const query = request.query.q;
       if (!query) return reply.code(400).send({ error: 'invalid-request' });
 
-      return { results: await searchUsersByUsername(prisma, query, userId) };
+      return { results: await searchUsers(prisma, query, userId) };
     },
   );
 
@@ -312,7 +304,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const body = friendRequestBodySchema.safeParse(request.body);
       if (!body.success) return reply.code(400).send({ error: 'invalid-request' });
 
-      const recipient = await prisma.user.findUnique({ where: { username: body.data.recipientUsername } });
+      const recipient = await prisma.user.findUnique({ where: { publicId: body.data.recipientPublicId } });
       if (!recipient) return reply.code(404).send({ error: 'user-not-found' });
 
       try {
@@ -503,6 +495,7 @@ function profileErrorStatusCode(reason: string): number {
     case 'avatar-upload-not-configured':
       return 503;
     case 'email-already-in-use':
+    case 'name-already-taken':
       return 409;
     default:
       return 400;
@@ -528,13 +521,10 @@ function friendErrorStatusCode(reason: string): number {
   switch (reason) {
     case 'user-not-found':
       return 401;
-    case 'username-change-cooldown':
-      return 429;
     case 'request-blocked':
       return 403;
     case 'request-not-found':
       return 404;
-    case 'username-already-taken':
     case 'already-friends':
     case 'friend-limit-reached':
     case 'request-already-exists':

@@ -134,8 +134,10 @@ describe('respondToFriendRequest', () => {
     const [request] = await listIncomingRequests(prisma, bob);
     await respondToFriendRequest(prisma, bob, request!.friendshipId, true);
 
+    // Bob never picked a name, so he's shown by his auto "Player<publicId>".
+    const bobPublicId = (await prisma.user.findUniqueOrThrow({ where: { id: bob } })).publicId;
     expect(await listFriends(prisma, alice)).toEqual([
-      expect.objectContaining({ userId: bob, name: null, avatarPresetId: null, avatarUrl: 'https://example.com/bob.png' }),
+      expect.objectContaining({ userId: bob, name: `Player${bobPublicId}`, avatarPresetId: null, avatarUrl: 'https://example.com/bob.png' }),
     ]);
     expect(await listFriends(prisma, bob)).toEqual([
       expect.objectContaining({ userId: alice, name: 'Alice A', avatarPresetId: 3, avatarUrl: null }),

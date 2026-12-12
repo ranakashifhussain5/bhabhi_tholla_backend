@@ -11,8 +11,8 @@ export interface SeatView {
   name: string | null;
   avatarPresetId: number | null;
   avatarUrl: string | null;
-  /** Unique username for a human seat (see SeatBinding.username); null for bots. */
-  username: string | null;
+  /** 10-digit public player number for a human seat (see SeatBinding.publicId); null for bots. */
+  publicId: string | null;
 }
 
 export interface RoundView {
@@ -91,7 +91,7 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
         name: binding.name,
         avatarPresetId: binding.avatarPresetId,
         avatarUrl: binding.avatarUrl,
-        username: binding.isBot ? null : binding.username,
+        publicId: binding.isBot ? null : binding.publicId,
       };
     }),
     round: state.round

@@ -1,6 +1,7 @@
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { displayNameOf } from '../profile/displayName.js';
 
 export interface FirebaseCredentials {
   projectId: string;
@@ -78,11 +79,11 @@ export async function sendPush(
   });
 }
 
-/** A user's name for a notification line: display name, else username, else a neutral fallback. Never throws. */
+/** A user's name for a notification line: their display name (else their auto name), else a neutral fallback. Never throws. */
 export async function notificationNameOf(prisma: PrismaClient, userId: string): Promise<string> {
   try {
-    const user = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, username: true } });
-    return user?.name?.trim() || user?.username || 'A friend';
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, publicId: true } });
+    return user ? displayNameOf(user) : 'A friend';
   } catch {
     return 'A friend';
   }

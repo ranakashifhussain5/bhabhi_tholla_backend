@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../db/client.js';
 import { resetDb } from '../db/testHelpers.js';
+import { nameFields } from '../profile/displayName.js';
 import { DmError } from './errors.js';
 import { listConversations, listMessages, markAsRead, sendMessage } from './messages.js';
 
@@ -12,8 +13,8 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-async function makeUser(username?: string): Promise<string> {
-  const user = await prisma.user.create({ data: username ? { username } : {} });
+async function makeUser(name?: string): Promise<string> {
+  const user = await prisma.user.create({ data: name ? nameFields(name) : {} });
   return user.id;
 }
 
@@ -151,7 +152,7 @@ describe('listConversations', () => {
 
     const [conversation] = await listConversations(prisma, alice);
     expect(conversation?.userId).toBe(bob);
-    expect(conversation?.username).toBe('bob');
+    expect(conversation?.name).toBe('bob');
     expect(conversation?.lastMessage).toBeNull();
     expect(conversation?.unreadCount).toBe(0);
   });
@@ -190,7 +191,7 @@ describe('listConversations', () => {
     await sendMessage(prisma, alice, carol, 'newer');
 
     const conversations = await listConversations(prisma, alice);
-    expect(conversations.map((c) => c.username)).toEqual(['carol', 'bob']);
+    expect(conversations.map((c) => c.name)).toEqual(['carol', 'bob']);
   });
 
   it('places a never-messaged friend after active conversations', async () => {
@@ -202,6 +203,6 @@ describe('listConversations', () => {
     await sendMessage(prisma, alice, bob, 'hi');
 
     const conversations = await listConversations(prisma, alice);
-    expect(conversations.map((c) => c.username)).toEqual(['bob', 'carol']);
+    expect(conversations.map((c) => c.name)).toEqual(['bob', 'carol']);
   });
 });
