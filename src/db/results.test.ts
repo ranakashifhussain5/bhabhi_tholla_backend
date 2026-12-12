@@ -55,6 +55,7 @@ function makeFinishedRoom(options: {
     startedAt: new Date(),
     resultPersisted: false,
     resolvingRound: false,
+    takeRequest: null,
   };
 }
 

@@ -29,6 +29,17 @@ export interface SeatBinding {
   username: string | null;
 }
 
+/**
+ * A pending "take the next hand" ask (section 3a): `seat` wants
+ * `fromSeat`'s cards, and `fromSeat` has until `expiresAt` (epoch ms) to
+ * say yes. The game waits while it's open.
+ */
+export interface TakeRequest {
+  seat: number;
+  fromSeat: number;
+  expiresAt: number;
+}
+
 export interface Room {
   roomId: string;
   mode: RoomMode;
@@ -53,6 +64,8 @@ export interface Room {
    * extra play-card) has to check this first.
    */
   resolvingRound: boolean;
+  /** The open take-hand ask, if any (see TakeRequest). Null when none. */
+  takeRequest: TakeRequest | null;
 }
 
 export function createLobbyRoom(options: {
@@ -76,6 +89,7 @@ export function createLobbyRoom(options: {
     startedAt: null,
     resultPersisted: false,
     resolvingRound: false,
+    takeRequest: null,
   };
 }
 

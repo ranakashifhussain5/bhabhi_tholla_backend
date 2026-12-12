@@ -1,5 +1,5 @@
-import { IllegalMoveError, applyMove, applyTakeHand } from '../engine/index.js';
-import type { Card, GameEvent } from '../engine/index.js';
+import { IllegalMoveError, applyMove, applyTakeHand, getTakeHandTarget } from '../engine/index.js';
+import type { Card, GameEvent, GameState } from '../engine/index.js';
 import { decideMove, recordEvents, shouldTakeHand } from '../bots/index.js';
 import { findSeatByPlayerId, findSeatBySocketId } from './room.js';
 import type { Room, SeatBinding } from './room.js';
@@ -31,6 +31,22 @@ export const DEFAULT_BOT_MOVE_DELAY_MS = 1800;
  * immediate-resolution behavior.
  */
 export const DEFAULT_ROUND_RESOLVE_DELAY_MS = 1500;
+
+/** How long the player asked to give up their hand (section 3a) has to say yes; no answer is a no. */
+export const DEFAULT_TAKE_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Extra time a bot waits before leading a round while a real player could
+ * still ask to take a hand - the only window for it is before that first
+ * card, and a bot's normal think time alone is too short to tap the button.
+ */
+export const TAKE_WINDOW_EXTRA_MS = 1500;
+
+/** The 10-second "no answer means no" timer of each room's open take ask. */
+const takeRequestTimers = new WeakMap<Room, ReturnType<typeof setTimeout>>();
+
+/** The state bots last considered asking for a take in, so a "no" isn't asked again at once. */
+const botTakeCheckedFor = new WeakMap<Room, GameState>();
 
 function requireState(room: Room) {
   if (room.state === null || room.knowledge === null) {
@@ -133,14 +149,6 @@ function applyBotMove(
   roundResolveDelayMs: number,
 ): void {
   const { state, knowledge } = requireState(room);
-  if (shouldTakeHand(state, seat)) {
-    // The take is its own visible step; advance() then paces the card the
-    // bot plays from its new hand like any other bot turn (a second take
-    // that same turn isn't allowed, so it can't loop).
-    commitTakeHand(room, seat, notify);
-    advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
-    return;
-  }
   const move = decideMove(state, seat, knowledge);
   applyMoveAndSchedule(room, seat, move, notify, roundResolveDelayMs, () =>
     advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs),
@@ -156,29 +164,112 @@ function commitTakeHand(room: Room, seat: number, notify: RoomListener): void {
 }
 
 /**
- * A real player takes the next player's hand instead of playing a thulla
- * (section 3a). Their turn carries on - they still play a card from the
- * combined hand - so the turn timer restarts for that. Throws
- * IllegalMoveError when the option isn't open.
+ * `seat` asks to take the next player's whole hand (section 3a). The game
+ * waits - no card can be played - until that player answers. A bot always
+ * says yes at once (giving its hand away means escaping); a real player has
+ * `takeRequestTimeoutMs` to accept, and no answer counts as a no. Throws
+ * IllegalMoveError when the take isn't open right now.
  */
-export function applyHumanTakeHand(
+export function requestTakeHand(
   room: Room,
   timers: TurnTimerManager,
   seat: number,
   notify: RoomListener,
   botMoveDelayMs: number = DEFAULT_BOT_MOVE_DELAY_MS,
   roundResolveDelayMs: number = DEFAULT_ROUND_RESOLVE_DELAY_MS,
+  takeRequestTimeoutMs: number = DEFAULT_TAKE_REQUEST_TIMEOUT_MS,
 ): void {
-  if (room.resolvingRound) {
-    throw new IllegalMoveError('round-resolving');
-  }
-  // Validate first, like applyHumanMove: a rejected take leaves the timer alone.
-  applyTakeHand(requireState(room).state, seat);
+  if (room.resolvingRound) throw new IllegalMoveError('round-resolving');
+  if (room.takeRequest !== null) throw new IllegalMoveError('take-pending');
+  const target = getTakeHandTarget(requireState(room).state, seat);
+  if (target === null) throw new IllegalMoveError('cannot-take-hand');
+
+  // The leader's turn waits too: its timer restarts once this is answered.
   timers.clear(room.roomId);
-  const binding = room.seats[seat];
-  if (binding) binding.autoPlay = false;
-  commitTakeHand(room, seat, notify);
+  room.takeRequest = { seat, fromSeat: target, expiresAt: Date.now() + takeRequestTimeoutMs };
+
+  if (room.seats[target]!.isBot) {
+    resolveTakeRequest(room, timers, true, notify, botMoveDelayMs, roundResolveDelayMs);
+    return;
+  }
+  notify(room);
+  takeRequestTimers.set(
+    room,
+    setTimeout(
+      () => resolveTakeRequest(room, timers, false, notify, botMoveDelayMs, roundResolveDelayMs),
+      takeRequestTimeoutMs,
+    ),
+  );
+}
+
+/** The asked player's yes or no (section 3a). Throws IllegalMoveError if nobody asked `seat` for their hand. */
+export function respondToTakeRequest(
+  room: Room,
+  timers: TurnTimerManager,
+  seat: number,
+  accept: boolean,
+  notify: RoomListener,
+  botMoveDelayMs: number = DEFAULT_BOT_MOVE_DELAY_MS,
+  roundResolveDelayMs: number = DEFAULT_ROUND_RESOLVE_DELAY_MS,
+): void {
+  if (room.takeRequest === null || room.takeRequest.fromSeat !== seat) {
+    throw new IllegalMoveError('no-take-request');
+  }
+  resolveTakeRequest(room, timers, accept, notify, botMoveDelayMs, roundResolveDelayMs);
+}
+
+/**
+ * Closes the open take ask: on a yes the hand moves (if the take is still
+ * allowed), then the game carries on from where it waited.
+ */
+function resolveTakeRequest(
+  room: Room,
+  timers: TurnTimerManager,
+  accept: boolean,
+  notify: RoomListener,
+  botMoveDelayMs: number,
+  roundResolveDelayMs: number,
+): void {
+  const request = room.takeRequest;
+  if (request === null) return;
+  clearTimeout(takeRequestTimers.get(room));
+  takeRequestTimers.delete(room);
+  room.takeRequest = null;
+  if (room.state === null || room.state.gameOver) return;
+
+  if (accept && getTakeHandTarget(room.state, request.seat) === request.fromSeat) {
+    commitTakeHand(room, request.seat, notify);
+  } else {
+    notify(room);
+  }
   advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
+}
+
+/**
+ * Between rounds, lets the first bot that wants a take (see
+ * shouldTakeHand) ask for it. Each state is checked once, so a refused ask
+ * isn't repeated straight away. Returns true if an ask was made.
+ */
+function maybeBotRequestsTake(
+  room: Room,
+  timers: TurnTimerManager,
+  notify: RoomListener,
+  botMoveDelayMs: number,
+  roundResolveDelayMs: number,
+): boolean {
+  const state = room.state!;
+  if (botTakeCheckedFor.get(room) === state) return false;
+  botTakeCheckedFor.set(room, state);
+  const asker = room.seats.find((b) => b.isBot && shouldTakeHand(state, b.seat));
+  if (!asker) return false;
+  requestTakeHand(room, timers, asker.seat, notify, botMoveDelayMs, roundResolveDelayMs);
+  return true;
+}
+
+/** Whether a real player could still ask for a take before this round's first card. */
+function humanCanTake(room: Room): boolean {
+  const state = room.state!;
+  return room.seats.some((b) => !b.isBot && b.connected && getTakeHandTarget(state, b.seat) !== null);
 }
 
 /**
@@ -208,7 +299,13 @@ export function advance(
     return;
   }
 
+  // An open take ask holds the game; answering it calls advance() again.
+  if (room.takeRequest !== null) return;
+
   const round = state.round!;
+  if (round.plays.length === 0 && maybeBotRequestsTake(room, timers, notify, botMoveDelayMs, roundResolveDelayMs)) {
+    return;
+  }
   const seat = round.turnOrder[round.nextToActIndex]!;
   const binding = room.seats[seat]!;
 
@@ -231,6 +328,8 @@ export function advance(
     // took over and played a card, or a disconnect played it at once) -
     // playing again would act on a turn that is no longer this seat's.
     if (room.state !== scheduledFor) return;
+    // A take ask opened during the delay: its answer drives the game on.
+    if (room.takeRequest !== null) return;
     // The player took control back during the delay: their turn now, timed.
     if (!binding.isBot && !binding.autoPlay) {
       advance(room, timers, notify, botMoveDelayMs, roundResolveDelayMs);
@@ -240,7 +339,8 @@ export function advance(
   };
 
   if (botMoveDelayMs > 0) {
-    setTimeout(playBotTurn, botMoveDelayMs);
+    const leading = round.plays.length === 0 && humanCanTake(room);
+    setTimeout(playBotTurn, leading ? botMoveDelayMs + TAKE_WINDOW_EXTRA_MS : botMoveDelayMs);
   } else {
     playBotTurn();
   }
@@ -266,6 +366,9 @@ export function applyHumanMove(
 ): void {
   if (room.resolvingRound) {
     throw new IllegalMoveError('round-resolving');
+  }
+  if (room.takeRequest !== null) {
+    throw new IllegalMoveError('take-pending');
   }
   // Validate before touching anything (applyMove is pure and throws
   // IllegalMoveError): a rejected move - another seat tapping out of
@@ -354,6 +457,13 @@ function takeOverIfCurrentTurn(
   // so the commit's own advance() call will correctly bot-play this seat
   // the moment it's genuinely their turn again.
   if (room.resolvingRound) return;
+  // A player asked for this seat's hand: as a bot now, it says yes.
+  if (room.takeRequest?.fromSeat === seat) {
+    resolveTakeRequest(room, timers, true, notify, botMoveDelayMs, roundResolveDelayMs);
+    return;
+  }
+  // Any other open ask holds the game; its answer resumes it.
+  if (room.takeRequest !== null) return;
   const round = room.state.round!;
   if (round.turnOrder[round.nextToActIndex] !== seat) return;
 

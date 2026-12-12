@@ -37,15 +37,14 @@ Note: a player with no spades and only Aces cannot happen in the first round. Th
 
 ## 3a. Taking the next hand
 
-- On their turn, **every player except the round's leader** may **take the whole hand of the next player** in turn order (the next seat clockwise that hasn't escaped) - **whether or not they have a card of the led suit**. For the last player in the round, the next player is the leader.
-- Allowed in every round, including the first round (where the led suit is spades), in ranked and private games.
-- The taken cards stay **hidden**: everyone else only learns who took whose hand and how many cards.
-- The player whose hand was taken is left with no cards and **escapes immediately**, taking the next finishing position. They take no further part in the round.
-- The taker's turn continues: they now play a card from the combined hand under the normal rules - the led suit if they now have it, otherwise a thulla (first round: any card except an Ace).
-- Only **once per turn**.
-- Not available when only **two players** are left: the taker would be the only one still holding cards (the Bhabhi).
-- If the leader's hand was taken and the round ends in a thulla while the leader's card is the highest of the led suit, the pile goes to the highest led-suit card among players **still in the game**. In a clean round the lead passes to the next seat after the escaped leader.
-- Bots (and auto-play) use it only instead of a thulla, and only when the next player has at most 2 cards.
+- **Never while a round is being played.** Once a round is over (all cards discarded, or picked up after a thulla) and **before the next round's first card**, **any player** still holding cards may ask to **take the whole hand of the next player** clockwise (the next seat that hasn't escaped).
+- Not before or during the first round. Allowed in ranked and private games.
+- Each player may take a hand **at most 2 times per game**.
+- The asker confirms first. Then the next player is asked and has **10 seconds** to accept. If they refuse, or don't answer in time, nothing happens. While the ask is open the game waits: the next round's leader can't play.
+- On a yes, the taken cards stay **hidden**: everyone else only learns who took whose hand and how many cards. The player who gave their hand is left with no cards and **escapes immediately**, taking the next finishing position.
+- The next round then starts as usual. If the player who gave their hand was its leader, the taker (now holding those cards) leads instead.
+- Only one ask can be open at a time. Not available when only **two players** are left: the taker would be the only one still holding cards (the Bhabhi).
+- Bots always say yes when asked (giving the hand away means escaping). A bot asks only when the next player has at most 2 cards.
 
 ## 4. Finishing (escaping) and the Bhabhi
 

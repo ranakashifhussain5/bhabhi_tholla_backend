@@ -20,7 +20,7 @@ export interface RoundView {
   turnOrder: number[];
   nextToActIndex: number;
   plays: PlayedCard[];
-  /** The latest "take the next hand" this round (section 3a): `seat` took `count` cards from `fromSeat`. Never the cards themselves. */
+  /** The take that came just before this round (section 3a): `seat` took `count` cards from `fromSeat`. Never the cards themselves. */
   handTake: { seat: number; fromSeat: number; count: number } | null;
 }
 
@@ -49,8 +49,14 @@ export interface PlayerView {
   resolving: boolean;
   /** True while the bot is playing the viewer's own turns after a timeout (see SeatBinding.autoPlay); the client offers a "play myself" control. */
   autoPlay: boolean;
-  /** Set on the viewer's turn when they may take this seat's whole hand instead of playing a thulla (section 3a, `take-hand`); null otherwise. */
+  /** Set between rounds when the viewer may ask for this seat's whole hand (section 3a, `take-hand`); null otherwise. */
   takeHandFrom: number | null;
+  /**
+   * The open take ask, if any (section 3a): `seat` asked for `fromSeat`'s
+   * hand. The viewer is asked to answer (`take-hand:respond`) when they are
+   * `fromSeat`; `remainingMs` is how long is left before no answer counts as a no.
+   */
+  takeRequest: { seat: number; fromSeat: number; remainingMs: number } | null;
 }
 
 /**
@@ -109,6 +115,14 @@ export function buildPlayerView(room: Room, viewerSeat: number): PlayerView {
     legalMoves: yourTurn ? getLegalMoves(state, viewerSeat) : [],
     resolving: room.resolvingRound,
     autoPlay: room.seats[viewerSeat]!.autoPlay,
-    takeHandFrom: yourTurn && !room.resolvingRound ? getTakeHandTarget(state, viewerSeat) : null,
+    takeHandFrom:
+      !room.resolvingRound && room.takeRequest === null ? getTakeHandTarget(state, viewerSeat) : null,
+    takeRequest: room.takeRequest
+      ? {
+          seat: room.takeRequest.seat,
+          fromSeat: room.takeRequest.fromSeat,
+          remainingMs: Math.max(0, room.takeRequest.expiresAt - Date.now()),
+        }
+      : null,
   };
 }

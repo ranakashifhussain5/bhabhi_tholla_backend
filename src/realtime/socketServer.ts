@@ -24,11 +24,12 @@ import {
   DEFAULT_ROUND_RESOLVE_DELAY_MS,
   advance,
   applyHumanMove,
-  applyHumanTakeHand,
   disableAutoPlay,
   handleDisconnect,
   handleQuit,
   reclaimSeat,
+  requestTakeHand,
+  respondToTakeRequest,
 } from './gameplay.js';
 import { QuickPlayMatchmaker } from './matchmaking.js';
 import type { SeatEntry } from './matchmaking.js';
@@ -485,7 +486,24 @@ export function attachSocketServer(
         return;
       }
       try {
-        applyHumanTakeHand(room, timers, binding.seat, notify, botMoveDelayMs, roundResolveDelayMs);
+        requestTakeHand(room, timers, binding.seat, notify, botMoveDelayMs, roundResolveDelayMs);
+        ack?.({ ok: true });
+      } catch (err) {
+        ack?.({ ok: false, error: err instanceof Error ? err.message : 'unknown' });
+      }
+    });
+
+    socket.on('take-hand:respond', (payload: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const room = currentRoom(socket);
+      const binding = room?.seats.find((s) => s.socketId === socket.id);
+      if (!room || !binding) {
+        ack?.({ ok: false, error: 'not-in-a-game' });
+        return;
+      }
+      const accept =
+        typeof payload === 'object' && payload !== null && (payload as { accept?: unknown }).accept === true;
+      try {
+        respondToTakeRequest(room, timers, binding.seat, accept, notify, botMoveDelayMs, roundResolveDelayMs);
         ack?.({ ok: true });
       } catch (err) {
         ack?.({ ok: false, error: err instanceof Error ? err.message : 'unknown' });

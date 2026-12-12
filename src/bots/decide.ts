@@ -14,18 +14,15 @@ const LEAD_ROLLOUT_SAMPLES = 15;
 export const BOT_TAKE_HAND_MAX_CARDS = 2;
 
 /**
- * Whether a bot (or an auto-played seat) should take the next player's hand
- * instead of playing a thulla. Taking grows the bot's own hand and lets
- * that player escape, so it's rarely worth it: only when the hand is tiny
- * (the player was about to escape anyway, so the cost is a card or two).
- * Uses only public information (card counts), never the hidden hand.
+ * Whether a bot should ask to take the next player's hand between rounds
+ * (section 3a). Taking grows the bot's own hand and lets that player
+ * escape, so it's rarely worth it: only when the hand is tiny (the player
+ * was about to escape anyway, so the cost is a card or two). Uses only
+ * public information (card counts), never the hidden hand.
  */
 export function shouldTakeHand(state: GameState, seat: number): boolean {
   const target = getTakeHandTarget(state, seat);
   if (target === null) return false;
-  // Only instead of a thulla: a bot that can follow suit just follows.
-  const ledSuit = state.round!.plays[0]!.card.suit;
-  if (state.players[seat]!.hand.some((c) => c.suit === ledSuit)) return false;
   return state.players[target]!.hand.length <= BOT_TAKE_HAND_MAX_CARDS;
 }
 

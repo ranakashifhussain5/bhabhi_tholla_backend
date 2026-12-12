@@ -37,5 +37,6 @@ export function makeTestRoom(options: {
     startedAt: new Date(),
     resultPersisted: false,
     resolvingRound: false,
+    takeRequest: null,
   };
 }

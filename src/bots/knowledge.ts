@@ -28,12 +28,11 @@ export function recordEvent(knowledge: BotKnowledge, event: GameEvent): BotKnowl
   }
 
   if (event.type === 'hand-taken') {
-    // Taking a hand is only allowed when void in the led suit, so the
-    // taker's new hand is void in a suit only if both halves were: the
-    // taker's old voids plus the led suit, intersected with the taken
-    // seat's voids. The taken seat escapes, so its own entry stops mattering.
+    // The taker's new hand is void in a suit only if both halves were:
+    // the taker's own voids intersected with the taken seat's. The taken
+    // seat escapes, so its own entry stops mattering.
     const voidSuits = knowledge.voidSuits.map((s) => new Set(s));
-    const takerVoids = new Set([...voidSuits[event.seat]!, event.ledSuit]);
+    const takerVoids = voidSuits[event.seat]!;
     const takenVoids = voidSuits[event.fromSeat]!;
     voidSuits[event.seat] = new Set([...takerVoids].filter((s) => takenVoids.has(s)));
     return { cardsSeen: knowledge.cardsSeen, voidSuits };

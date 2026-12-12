@@ -4,13 +4,15 @@ import { IllegalMoveError } from '../engine/index.js';
 import {
   DEFAULT_BOT_MOVE_DELAY_MS,
   DEFAULT_ROUND_RESOLVE_DELAY_MS,
+  DEFAULT_TAKE_REQUEST_TIMEOUT_MS,
   advance,
   applyHumanMove,
-  applyHumanTakeHand,
   disableAutoPlay,
   handleDisconnect,
   handleQuit,
   reclaimSeat,
+  requestTakeHand,
+  respondToTakeRequest,
 } from './gameplay.js';
 import { buildPlayerView } from './projection.js';
 import { makeTestRoom } from './testHelpers.js';
@@ -469,84 +471,139 @@ describe('reclaimSeat', () => {
 });
 
 describe('take the next hand (section 3a)', () => {
-  /** Alice led H9; Bob (to act) has no hearts; Carol and Dave still to play. */
-  function room4(playerIds: ReadonlyArray<string | null>, carolHand = [card('H', 4), card('D', 9)]): Room {
+  /** A round just ended; Alice leads the next one and hasn't played. */
+  function room4(playerIds: ReadonlyArray<string | null>, carolHand = [card('H', 4), card('D', 9), card('D', 10)]): Room {
     return makeTestRoom({
       hands: [
         [card('C', 2), card('C', 3)],
-        [card('S', 5), card('D', 6)],
+        [card('S', 5), card('D', 6), card('S', 9)],
         carolHand,
         [card('H', 12), card('C', 7), card('S', 8)],
       ],
-      round: {
-        phase: 'normal-round',
-        turnOrder: [0, 1, 2, 3],
-        nextToActIndex: 1,
-        plays: [{ seat: 0, card: card('H', 9) }],
-      },
+      round: { phase: 'normal-round', turnOrder: [0, 1, 2, 3], nextToActIndex: 0, plays: [] },
       playerIds,
     });
   }
 
-  it("a player takes the next hand: it's still their turn, with a fresh timer, and the view shows it", () => {
+  it('anyone may ask between rounds; the game waits for the answer and a yes moves the hand', () => {
     const room = room4(['alice', 'bob', 'carol', 'dave']);
     const timers = new TurnTimerManager();
     const notify = vi.fn();
+    advance(room, timers, notify);
     expect(buildPlayerView(room, 1).takeHandFrom).toBe(2);
-    expect(buildPlayerView(room, 2).takeHandFrom).toBeNull();
+    expect(buildPlayerView(room, 3).takeHandFrom).toBe(0);
 
-    applyHumanTakeHand(room, timers, 1, notify);
+    requestTakeHand(room, timers, 1, notify);
 
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(room.state!.players[1]!.hand).toHaveLength(4);
+    // Alice's lead waits: no timer, and she can't play.
+    expect(timers.isRunning('test-room')).toBe(false);
+    expect(() => applyHumanMove(room, timers, 0, card('C', 2), notify)).toThrow(/take-pending/);
+    const carolView = buildPlayerView(room, 2);
+    expect(carolView.takeRequest).toEqual({ seat: 1, fromSeat: 2, remainingMs: DEFAULT_TAKE_REQUEST_TIMEOUT_MS });
+    expect(carolView.takeHandFrom).toBeNull();
+    // Only Carol can answer.
+    expect(() => respondToTakeRequest(room, timers, 3, true, notify)).toThrow(/no-take-request/);
+
+    respondToTakeRequest(room, timers, 2, true, notify);
+
+    expect(room.takeRequest).toBeNull();
+    expect(room.state!.players[1]!.hand).toHaveLength(6);
     expect(room.state!.escaped[2]).toBe(true);
-    expect(timers.isRunning('test-room')).toBe(true);
-    const bobView = buildPlayerView(room, 1);
-    expect(bobView.yourTurn).toBe(true);
-    expect(bobView.legalMoves).toEqual([card('H', 4)]);
-    expect(bobView.takeHandFrom).toBeNull();
     // Everyone sees that it happened and how many cards - never which.
-    expect(buildPlayerView(room, 3).round!.handTake).toEqual({ seat: 1, fromSeat: 2, count: 2 });
-    expect(buildPlayerView(room, 3).hand).toHaveLength(3);
+    expect(buildPlayerView(room, 3).round!.handTake).toEqual({ seat: 1, fromSeat: 2, count: 3 });
+    // Alice's turn carries on, with a fresh timer.
+    expect(timers.isRunning('test-room')).toBe(true);
+    expect(buildPlayerView(room, 0).yourTurn).toBe(true);
   });
 
-  it('rejects a take that is not open, without touching the timer', () => {
+  it('a no leaves the cards where they are, and the game goes on', () => {
     const room = room4(['alice', 'bob', 'carol', 'dave']);
     const timers = new TurnTimerManager();
     const notify = vi.fn();
-    timers.start('test-room', () => {});
+    requestTakeHand(room, timers, 1, notify);
 
-    expect(() => applyHumanTakeHand(room, timers, 2, notify)).toThrow(IllegalMoveError);
-    expect(timers.isRunning('test-room')).toBe(true);
-    expect(notify).not.toHaveBeenCalled();
-  });
+    respondToTakeRequest(room, timers, 2, false, notify);
 
-  it('a bot takes a small hand, then plays from it after its thinking delay', () => {
-    const room = room4(['alice', null, 'carol', 'dave'], [card('H', 4)]);
-    const timers = new TurnTimerManager();
-    const notify = vi.fn();
-
-    advance(room, timers, notify);
-    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
-    // The take is its own step...
-    expect(room.state!.escaped[2]).toBe(true);
-    expect(room.state!.players[1]!.hand).toHaveLength(3);
-    expect(room.state!.round!.plays).toHaveLength(1);
-
-    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
-    // ...then it must follow with the heart it just took.
-    expect(room.state!.round!.plays.at(-1)).toEqual({ seat: 1, card: card('H', 4) });
-  });
-
-  it('a bot leaves a bigger hand alone and plays its thulla', () => {
-    const room = room4(['alice', null, 'carol', 'dave'], [card('H', 4), card('D', 9), card('D', 10)]);
-    const timers = new TurnTimerManager();
-    const notify = vi.fn();
-
-    advance(room, timers, notify);
-    vi.advanceTimersByTime(DEFAULT_BOT_MOVE_DELAY_MS);
-
-    expect(room.state!.escaped[2]).toBe(false);
+    expect(room.takeRequest).toBeNull();
     expect(room.state!.players[2]!.hand).toHaveLength(3);
+    expect(room.state!.escaped[2]).toBe(false);
+    expect(timers.isRunning('test-room')).toBe(true);
+    applyHumanMove(room, timers, 0, card('C', 2), notify);
+    expect(room.state!.round!.plays).toHaveLength(1);
+  });
+
+  it('no answer in time counts as a no', () => {
+    const room = room4(['alice', 'bob', 'carol', 'dave']);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+    requestTakeHand(room, timers, 1, notify);
+
+    vi.advanceTimersByTime(DEFAULT_TAKE_REQUEST_TIMEOUT_MS);
+
+    expect(room.takeRequest).toBeNull();
+    expect(room.state!.escaped[2]).toBe(false);
+    expect(timers.isRunning('test-room')).toBe(true);
+  });
+
+  it('a bot asked for its hand always gives it', () => {
+    const room = room4(['alice', 'bob', null, 'dave']);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+
+    requestTakeHand(room, timers, 1, notify);
+
+    expect(room.takeRequest).toBeNull();
+    expect(room.state!.escaped[2]).toBe(true);
+    expect(room.state!.players[1]!.hand).toHaveLength(6);
+  });
+
+  it('a player who disconnects while asked gives the hand (their bot says yes)', () => {
+    const room = room4(['alice', 'bob', 'carol', 'dave']);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+    requestTakeHand(room, timers, 1, notify);
+
+    handleDisconnect(room, timers, 'carol', notify);
+
+    expect(room.takeRequest).toBeNull();
+    expect(room.state!.escaped[2]).toBe(true);
+  });
+
+  it('is closed once the round has started, and a second ask waits for the first', () => {
+    const room = room4(['alice', 'bob', 'carol', 'dave']);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+    requestTakeHand(room, timers, 1, notify);
+    expect(() => requestTakeHand(room, timers, 3, notify)).toThrow(/take-pending/);
+    respondToTakeRequest(room, timers, 2, false, notify);
+
+    applyHumanMove(room, timers, 0, card('C', 2), notify);
+    expect(() => requestTakeHand(room, timers, 3, notify)).toThrow(/cannot-take-hand/);
+    expect(buildPlayerView(room, 3).takeHandFrom).toBeNull();
+  });
+
+  it('a bot asks for a small hand between rounds, and asks a real player only once per gap', () => {
+    const room = room4(['alice', null, 'carol', 'dave'], [card('H', 4), card('D', 9)]);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+
+    advance(room, timers, notify);
+    expect(room.takeRequest).toEqual(expect.objectContaining({ seat: 1, fromSeat: 2 }));
+
+    respondToTakeRequest(room, timers, 2, false, notify);
+    // Not asked again: Alice's lead is on, timed.
+    expect(room.takeRequest).toBeNull();
+    expect(timers.isRunning('test-room')).toBe(true);
+  });
+
+  it('a bot leaves a bigger hand alone', () => {
+    const room = room4(['alice', null, 'carol', 'dave']);
+    const timers = new TurnTimerManager();
+    const notify = vi.fn();
+
+    advance(room, timers, notify);
+
+    expect(room.takeRequest).toBeNull();
+    expect(room.state!.escaped[2]).toBe(false);
   });
 });
