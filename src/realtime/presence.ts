@@ -5,11 +5,10 @@ export interface PresenceNotification {
 
 export interface PresenceNotifier {
   /**
-   * `notification`, when given, is only used if this falls back to a push
-   * (the recipient has no live socket) - it has FCM/the OS show a system
-   * banner even if the recipient's app is fully closed, unlike the default
-   * data-only push. Omit it for events where that's undesirable noise
-   * (friend:request/accepted/invite deliberately stay silent-by-default).
+   * `notification`, when given, is pushed if the recipient has no live
+   * socket, or has one but their app is in the background (`app:state`) -
+   * FCM/the OS then shows a system banner even if the app is fully closed.
+   * Without it, an offline recipient only gets a data-only push.
    */
   notifyUser(userId: string, event: string, payload: unknown, notification?: PresenceNotification): void;
 }

@@ -724,8 +724,12 @@ describe('friend request lifecycle', () => {
 
   it('a mutual pending request auto-accepts and notifies the original requester with byUserId', async () => {
     const notified: { userId: string; event: string; payload: unknown }[] = [];
+    const banners: (PresenceNotification | undefined)[] = [];
     const presence: PresenceNotifier = {
-      notifyUser: (userId, event, payload) => notified.push({ userId, event, payload }),
+      notifyUser: (userId, event, payload, notification) => {
+        notified.push({ userId, event, payload });
+        banners.push(notification);
+      },
     };
     const app = await buildApp({ prisma, jwtSecrets, presence });
     const alice = await makeGuestWithUsername(app, 'alice');
@@ -751,6 +755,8 @@ describe('friend request lifecycle', () => {
     // the match, so alice gets told byUserId: bob's id - same shape the
     // explicit /friends/:id/accept path uses, per the README.
     expect(notified).toEqual([{ userId: alice.userId, event: 'friend:accepted', payload: { byUserId: bob.userId } }]);
+    // A visible notification, so it shows even with alice's app closed.
+    expect(banners.at(-1)).toEqual({ title: 'Friend request accepted', body: 'bob is now your friend' });
   });
 });
 
@@ -989,7 +995,7 @@ describe('direct messages', () => {
     // Unlike friend:accepted etc. (data-only, silent), dm:message passes a
     // real notification - see push.ts's docstring on why a fully closed
     // app needs this instead of the default data-only payload.
-    expect(notified[0]?.notification).toEqual({ title: 'New message', body: 'hey bob' });
+    expect(notified[0]?.notification).toEqual({ title: 'alice', body: 'hey bob' });
   });
 
   it('truncates a long message in the push notification preview', async () => {

@@ -27,6 +27,7 @@ import {
   setUsername,
 } from './friends/index.js';
 import { changeEmail, MAX_AVATAR_BYTES, ProfileError, setAvatarPreset, setName, uploadAvatar } from './profile/index.js';
+import { notificationNameOf } from './notifications/index.js';
 import type { PresenceNotifier } from './realtime/presence.js';
 
 export interface AppDeps {
@@ -321,9 +322,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           // call completed it from the other side - recipient.id is the
           // original requester, and byUserId is whoever just caused the
           // accept, matching the explicit-accept branch below.
-          presence?.notifyUser(recipient.id, 'friend:accepted', { byUserId: userId });
+          const name = await notificationNameOf(prisma, userId);
+          presence?.notifyUser(recipient.id, 'friend:accepted', { byUserId: userId }, {
+            title: 'Friend request accepted',
+            body: name + ' is now your friend',
+          });
         } else {
-          presence?.notifyUser(recipient.id, 'friend:request', { fromUserId: userId });
+          const name = await notificationNameOf(prisma, userId);
+          presence?.notifyUser(recipient.id, 'friend:request', { fromUserId: userId }, {
+            title: 'New friend request',
+            body: name + ' wants to be your friend',
+          });
         }
         return { ok: true };
       } catch (err) {
@@ -349,7 +358,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
       try {
         const { requesterId } = await respondToFriendRequest(prisma, userId, request.params.id, true);
-        presence?.notifyUser(requesterId, 'friend:accepted', { byUserId: userId });
+        const name = await notificationNameOf(prisma, userId);
+        presence?.notifyUser(requesterId, 'friend:accepted', { byUserId: userId }, {
+          title: 'Friend request accepted',
+          body: name + ' is now your friend',
+        });
         return { ok: true };
       } catch (err) {
         if (err instanceof FriendError) return reply.code(friendErrorStatusCode(err.reason)).send({ error: err.reason });
@@ -420,11 +433,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
       try {
         const message = await sendMessage(prisma, userId, request.params.userId, body.data.text);
-        // A real `notification` (not the silent data-only push every other
-        // event uses) - FCM/the OS shows this even if the recipient's app
-        // is fully closed, which a data-only payload can't reliably do.
+        // A real `notification` - FCM/the OS shows it even if the
+        // recipient's app is fully closed, titled with the sender's name.
         presence?.notifyUser(request.params.userId, 'dm:message', message, {
-          title: 'New message',
+          title: await notificationNameOf(prisma, userId),
           body: truncateForNotification(message.text),
         });
         return { message };

@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { Server as HTTPServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { createGuestSession } from '../auth/index.js';
 import { prisma } from '../db/client.js';
@@ -12,6 +12,13 @@ import { DEFAULT_RATE_LIMITS } from './rateLimiter.js';
 import type { RateLimitCategory, RateLimitConfig } from './rateLimiter.js';
 import { attachSocketServer } from './socketServer.js';
 import type { RealtimeServer } from './socketServer.js';
+import { sendPushToUser } from '../notifications/index.js';
+
+// Spy on pushes (the real one is a no-op here anyway: push is unconfigured).
+vi.mock('../notifications/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../notifications/index.js')>()),
+  sendPushToUser: vi.fn(async () => {}),
+}));
 
 interface JoinedPayload {
   roomId: string;
@@ -597,6 +604,67 @@ describe('socketServer integration (real socket.io-client)', () => {
     } finally {
       pool.closeAll();
     }
+  });
+
+  describe('a friend whose app is in the background (app:state)', () => {
+    async function inviteBob(bobBackground: boolean | null) {
+      vi.mocked(sendPushToUser).mockClear();
+      const pool = new SocketPool();
+      try {
+        const [alice, bob] = await Promise.all([
+          createGuestSession(prisma, jwtSecrets),
+          createGuestSession(prisma, jwtSecrets),
+        ]);
+        await sendFriendRequest(prisma, alice.userId, bob.userId);
+        const [request] = await listIncomingRequests(prisma, bob.userId);
+        await respondToFriendRequest(prisma, bob.userId, request!.friendshipId, true);
+
+        const aliceSocket = pool.connect(server.baseUrl, alice.tokens.accessToken);
+        const bobSocket = pool.connect(server.baseUrl, bob.tokens.accessToken);
+        await Promise.all([
+          new Promise<void>((resolve) => aliceSocket.on('connect', resolve)),
+          new Promise<void>((resolve) => bobSocket.on('connect', resolve)),
+        ]);
+        if (bobBackground !== null) {
+          bobSocket.emit('app:state', { background: true });
+          if (!bobBackground) bobSocket.emit('app:state', { background: false });
+        }
+        const created = await new Promise<{ roomCode: string }>((resolve) => {
+          aliceSocket.emit('privateroom:create', {}, resolve);
+        });
+        const invited = new Promise<void>((resolve) => bobSocket.once('friend:invite', () => resolve()));
+        await new Promise<AckResponse>((resolve) => {
+          aliceSocket.emit('friend:invite', { friendId: bob.userId }, resolve);
+        });
+        await invited;
+        // The push is sent after a name lookup, just after the ack.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { bob, roomCode: created.roomCode };
+      } finally {
+        pool.closeAll();
+      }
+    }
+
+    it('gets the invite on the socket and as a system notification', async () => {
+      const { bob, roomCode } = await inviteBob(true);
+      expect(sendPushToUser).toHaveBeenCalledWith(
+        expect.anything(),
+        bob.userId,
+        'friend:invite',
+        expect.objectContaining({ roomCode }),
+        { title: 'Room invite', body: `A friend invited you to room ${roomCode}` },
+      );
+    });
+
+    it('gets no push once back in the foreground', async () => {
+      await inviteBob(false);
+      expect(sendPushToUser).not.toHaveBeenCalled();
+    });
+
+    it('gets no push with the app open', async () => {
+      await inviteBob(null);
+      expect(sendPushToUser).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses friend:invite to someone who is not actually a friend', async () => {

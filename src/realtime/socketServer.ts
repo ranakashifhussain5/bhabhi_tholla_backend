@@ -18,7 +18,7 @@ import { persistGameResult } from '../db/results.js';
 import type { Card } from '../engine/index.js';
 import { listFriends } from '../friends/index.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
-import { sendPushToUser } from '../notifications/index.js';
+import { notificationNameOf, sendPushToUser } from '../notifications/index.js';
 import {
   DEFAULT_BOT_MOVE_DELAY_MS,
   DEFAULT_ROUND_RESOLVE_DELAY_MS,
@@ -139,11 +139,16 @@ export function attachSocketServer(
   );
   /** One active connection per account at a time - a new one kicks the previous socket off (section: single-session enforcement). Doubles as the friends-system presence map (who's online, and where to push a realtime event). */
   const activeConnections = new Map<string, string>();
+  /** Connected users whose app said it went to the background (`app:state`). Their socket stays up but the app shows nothing, so they get a push too. */
+  const backgroundUsers = new Set<string>();
   options.presence?.attach({
     notifyUser(userId, event, payload, notification) {
       const socketId = activeConnections.get(userId);
       if (socketId) {
         io.to(socketId).emit(event, payload);
+        if (notification && backgroundUsers.has(userId)) {
+          void sendPushToUser(options.prisma, userId, event, payload, notification);
+        }
         return;
       }
       // Not connected right now - fall back to a push notification if the
@@ -374,7 +379,16 @@ export function attachSocketServer(
       previousSocket?.disconnect(true);
     }
     activeConnections.set(playerId, socket.id);
+    // A new connection is a foreground app until it says otherwise.
+    backgroundUsers.delete(playerId);
     void broadcastPresence(playerId, 'friend:online');
+
+    socket.on('app:state', (payload: unknown) => {
+      if (activeConnections.get(playerId) !== socket.id) return;
+      const background = (payload as { background?: unknown } | null)?.background;
+      if (background === true) backgroundUsers.add(playerId);
+      else if (background === false) backgroundUsers.delete(playerId);
+    });
 
     socket.on('quickplay:join', () => {
       if (!enforceRateLimit(socket, 'quickplay:join')) return;
@@ -518,6 +532,7 @@ export function attachSocketServer(
       // clobber the newer connection that just replaced it.
       if (activeConnections.get(playerId) === socket.id) {
         activeConnections.delete(playerId);
+        backgroundUsers.delete(playerId);
         void broadcastPresence(playerId, 'friend:offline');
       }
       rateLimiter.clear(socket.id);
@@ -642,12 +657,22 @@ export function attachSocketServer(
           return;
         }
 
-        io.to(friendSocketId).emit('friend:invite', {
+        const invite = {
           fromUserId: socket.data.playerId,
           roomId: room.roomId,
           roomCode: room.roomCode,
-        });
+        };
+        io.to(friendSocketId).emit('friend:invite', invite);
         ack?.({ ok: true });
+        // Their app is open but backgrounded: the socket event alone shows
+        // nothing, so a system notification carries the invite too.
+        if (backgroundUsers.has(parsed.friendId)) {
+          const name = await notificationNameOf(prisma, socket.data.playerId);
+          void sendPushToUser(prisma, parsed.friendId, 'friend:invite', invite, {
+            title: 'Room invite',
+            body: `${name} invited you to room ${room.roomCode}`,
+          });
+        }
       })();
     });
 
